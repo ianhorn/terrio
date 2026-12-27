@@ -103,6 +103,8 @@ Every command, in alphabetical order. `terrio --help` prints this list, and
 | [`sort`](#vector-geometry-commands) | Sort features spatially |
 | [`spatial-join`](#spatial-join) | Join the fields of another layer by location |
 | [`sql`](#sql) | Query vector layers with read-only SQL |
+| [`stac-pointcloud`](#stac-pointcloud) | Create the STAC Item of a point cloud |
+| [`stac-raster`](#stac-raster) | Create the STAC Item of a raster (like rio stac) |
 | [`swap-xy`](#vector-geometry-commands) | Swap the X and Y coordinates of every geometry |
 | [`tile`](#separate-file-raster-tiles) | Generate separate XYZ/TMS raster tiles in a directory |
 | [`translate`](#translate) | Subset, resize, rescale or change the type of a raster |
@@ -476,6 +478,62 @@ per band on the Landsat fixture, while direct GDAL mask reads and Terrio both co
 2,568,634. Terrio retains the direct pixel count. The full 100-case rerun has 96
 identical cases, three within the documented numeric tolerances, and this one
 mask-report difference.
+
+## stac-pointcloud
+
+```sh
+terrio stac-pointcloud tile.copc.laz                                  # print it
+terrio stac-pointcloud tile.laz -o items/tile.json --stats            # beside the data, with statistics
+terrio stac-pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
+  --collection lidar --collection-url ../collection.json
+```
+
+`stac-pointcloud` creates the [STAC](https://stacspec.org) 1.1 Item of one point cloud (LAS, LAZ,
+COPC, EPT, PLY or E57): its footprint in longitude and latitude, the projection extension's CRS and
+bounds, and the pointcloud 2.0 extension's `pc:count`, `pc:type` (`lidar`; `--property pc:type=eopc`
+replaces it) and `pc:schemas`, the dimensions under PDAL's names. Only the header is read, but a remote
+LAS or LAZ file that is not COPC is downloaded whole; `--stats` adds `pc:statistics`, reading every
+point.
+
+- `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it
+  is the time of the first and last points, from a COPC header or `--stats`, when they are stored as
+  adjusted standard GPS time (converted to UTC), else the header's creation date, which is that of
+  the file and not always of the survey.
+- The geometry and `bbox` are those of the horizontal bounds, and `proj:bbox` has the heights. A
+  compound CRS without a code is written as `proj:projjson`, vertical CRS included.
+- The other options are those of [`stac-raster`](#stac-raster).
+
+## stac-raster
+
+```sh
+terrio stac-raster scene.tif --datetime 2024-06-01T10:30:00Z          # print it
+terrio stac-raster scene.tif -o items/scene.json --stats               # beside the data, with statistics
+terrio stac-raster s3://bucket/cog.tif --datetime 2024-06-01/2024-06-30 \
+  --collection sentinel --collection-url ../collection.json --property platform=s2a
+```
+
+`stac-raster` creates the [STAC](https://stacspec.org) 1.1 Item of a raster, as `rio stac` does: its
+footprint in longitude and latitude, the projection extension's CRS and grid, and one asset with its
+`bands` (data type, nodata, unit, scale, offset and the EO extension's common names). Only the header
+is read, locally or remotely; `--stats` adds each band's exact statistics, reading every pixel.
+`terrio info`, `STAC:` and `STACIT:` names open the items ([formats](formats.md#stac)).
+
+- `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it
+  is the raster's `ACQUISITIONDATETIME` (`IMAGERY` domain) or `TIFFTAG_DATETIME`, which many programs
+  set to the time the file was written. A raster with neither is an error: `rio stac` gives the
+  current time instead.
+- `--output`/`-o` writes the item, linking a local dataset relative to it; `--overwrite` replaces an
+  existing file. `--asset-href` gives another link. Without it, the location is written as given, the
+  query of a signed URL included.
+- `--id` (by default the file name without its extension), `--asset-name` (`data`), `--asset-role`
+  (`data`), `--asset-media-type` (by default the format's; COGs are recognized), `--collection`,
+  `--collection-url`, `--property NAME=VALUE` (a JSON value, else text) and `--extension URL`.
+- `--densify-geom N` adds N points along each edge of the footprint, for edges curved in longitude and
+  latitude; `--geom-precision` rounds its coordinates.
+
+A footprint that crosses the antimeridian is a MultiPolygon cut there, and one around a pole reaches
+it. A raster without a CRS or geotransform (one with only ground control points included) gets a null
+geometry and a warning, where `rio stac` gives the whole world. Histograms are not written.
 
 ## validate-cog
 
@@ -4949,7 +5007,7 @@ for one command and its descendants. Required dataset arguments may be omitted;
 metadata requests open no datasets or output files. The Python package supports
 identical requests with `python -m terrio`.
 
-The payload has `schema_version: "0.1.64"`, `unstable: true`, the program/version,
+The payload has `schema_version: "0.1.65"`, `unstable: true`, the program/version,
 and a recursive `command` object. Each command records its canonical name/path,
 aliases, description, `writes_output` (`never`, `optional`, or `always`; explicit on
 leaf commands and derived bottom-up for parent commands—`never` when every leaf is

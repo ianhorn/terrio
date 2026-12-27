@@ -164,6 +164,17 @@ enum Command {
     /// validate_cloud_optimized_geotiff.py): only headers and chunk offsets are read. The exit
     /// status is 1 when the file is not a valid COG.
     ValidateCog(cmd::validate_cog::Args),
+    /// Create the STAC Item of a point cloud.
+    ///
+    /// Describes its footprint, CRS, point count and dimensions in STAC 1.1, reading only the header
+    /// unless `--stats` is given. Prints the item, or writes it with `-o`.
+    #[command(name = "stac-pointcloud")]
+    StacPointCloud(cmd::stac::PointCloudArgs),
+    /// Create the STAC Item of a raster (like rio stac).
+    ///
+    /// Describes its footprint, CRS, grid and bands in STAC 1.1, reading only the header unless
+    /// `--stats` is given. Prints the item, or writes it with `-o`.
+    StacRaster(cmd::stac::RasterArgs),
     /// Write raster pixels as XYZ text (like gdal2xyz.py).
     ///
     /// Writes one line of coordinates and band values per pixel.
@@ -626,6 +637,8 @@ fn run_on_this_thread(args: Vec<OsString>, terrio: Option<Vec<OsString>>, on_thr
         Command::Compare(a) => cmd::compare::run(a),
         Command::PixelInfo(a) => cmd::pixel_info::run(a),
         Command::ValidateCog(a) => cmd::validate_cog::run(a),
+        Command::StacPointCloud(a) => cmd::stac::run_pointcloud(a),
+        Command::StacRaster(a) => cmd::stac::run_raster(a),
         Command::Xyz(a) => cmd::xyz::run(a),
         Command::Sample(a) => cmd::processing::sample(a),
         Command::Contour(a) => cmd::processing::contour(a),

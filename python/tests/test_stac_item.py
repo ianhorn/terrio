@@ -1,0 +1,60 @@
+"""STAC items of rasters and point clouds."""
+
+import json
+
+import numpy as np
+import pytest
+
+import terrio
+
+
+@pytest.fixture
+def raster():
+    return terrio.Raster.from_array(
+        np.arange(32, dtype="uint8").reshape(4, 8),
+        (500000, 10, 0, 4000000, 0, -10),
+        crs="EPSG:32611",
+    )
+
+
+def test_item_of_a_path_is_returned_and_written(raster, tmp_path):
+    raster.write(str(tmp_path / "a.tif"))
+    out = tmp_path / "a.json"
+    item = terrio.create_stac_raster(
+        tmp_path / "a.tif", out, datetime="2024-06-01", properties={"gsd": 10}, stats=True
+    )
+    assert json.loads(out.read_text()) == item
+    assert item["id"] == "a"
+    assert item["properties"]["proj:shape"] == [4, 8]
+    assert item["properties"]["gsd"] == 10
+    asset = item["assets"]["data"]
+    assert asset["href"] == "./a.tif"
+    assert asset["bands"][0]["statistics"]["maximum"] == 31
+
+
+def test_item_of_an_open_raster_needs_its_location(raster):
+    with pytest.raises(terrio.InvalidArgumentError, match="id is empty"):
+        terrio.create_stac_raster(raster, datetime="2024-06-01")
+    item = terrio.create_stac_raster(
+        raster, id="x", asset_href="https://example.com/x.tif", datetime="2024-06-01"
+    )
+    assert item["assets"]["data"]["href"] == "https://example.com/x.tif"
+
+
+def test_a_raster_without_a_time_needs_one(raster, tmp_path):
+    raster.write(str(tmp_path / "a.tif"))
+    with pytest.raises(terrio.InvalidArgumentError, match="give a datetime"):
+        terrio.create_stac_raster(tmp_path / "a.tif")
+
+
+def test_item_of_a_point_cloud(tmp_path):
+    path = tmp_path / "a.las"
+    axis = np.arange(10, dtype="float64")
+    cloud = terrio.PointCloud.from_dict(
+        {"x": 500000 + axis, "y": 4000000 + axis, "z": axis}, crs="EPSG:32617"
+    )
+    cloud.write(str(path))
+    item = terrio.create_stac_pointcloud(path, datetime="2024-06-01/2024-06-02", stats=True)
+    assert item["properties"]["pc:count"] == 10
+    assert item["properties"]["pc:statistics"][2]["maximum"] == 9
+    assert item["properties"]["end_datetime"] == "2024-06-02T00:00:00Z"

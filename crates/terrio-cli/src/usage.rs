@@ -51,7 +51,8 @@ const NEVER_WRITES_OUTPUT: &[&[&str]] = &[
 ];
 
 /// Leaf commands (relative to root `terrio`) that optionally write output files or datasets.
-const OPTIONAL_WRITES_OUTPUT: &[&[&str]] = &[&["enhance"], &["export-schema"], &["pipeline"], &["pixel-info"], &["preview"], &["xyz"]];
+const OPTIONAL_WRITES_OUTPUT: &[&[&str]] =
+    &[&["enhance"], &["export-schema"], &["pipeline"], &["pixel-info"], &["preview"], &["stac-pointcloud"], &["stac-raster"], &["xyz"]];
 
 /// Returns the exposed child subcommands of `command` in sorted order by name.
 fn exposed_children(command: &Command) -> Vec<Command> {
@@ -178,7 +179,7 @@ pub(crate) fn requested(args: &[OsString]) -> Option<Value> {
         return None;
     }
     Some(json!({
-        "schema_version": "0.1.64",
+        "schema_version": "0.1.65",
         "unstable": true,
         "program": "terrio",
         "version": env!("CARGO_PKG_VERSION"),

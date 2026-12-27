@@ -4809,6 +4809,32 @@ test("palette XML nesting fails as an error without trapping", () => {
   assert.throws(() => terrio.readColorTable("<a>".repeat(100000), "colors.qml"), /256 element levels/);
 });
 
+test("stacItem describes a raster at its location", () => {
+  const raster = terrio.createRaster(null, {size: [8, 4], burn: [7], crs: "EPSG:32611", bbox: [500000, 3999960, 500080, 4000000]});
+  const item = raster.stacItem("https://example.com/a.tif", {datetime: "2024-06-01", collection: "c", stats: true, properties: {gsd: 10}});
+  assert.equal(item.id, "a");
+  assert.equal(item.assets.data.href, "https://example.com/a.tif");
+  assert.deepEqual(item.properties["proj:shape"], [4, 8]);
+  assert.equal(item.properties.datetime, "2024-06-01T00:00:00Z");
+  assert.equal(item.properties.gsd, 10);
+  assert.equal(item.links[0].rel, "collection");
+  assert.equal(item.assets.data.bands[0].statistics.mean, 7);
+  assert.throws(() => raster.stacItem("a.tif", {}), /give a datetime/);
+  assert.throws(() => raster.stacItem("a.tif", {unknown: true}), /unknown field/);
+  raster.free();
+});
+
+test("stacItem describes a point cloud", { skip: needs("pointcloud") }, () => {
+  const axis = Float64Array.from({length: 10}, (_, i) => i);
+  const points = terrio.pointsFromArrays({x: axis.map(v => 500000 + v), y: axis.map(v => 4000000 + v), z: axis}, "EPSG:32617");
+  const file = terrio.openPoints(points.toBytes("a.las"), "a.las");
+  const item = file.stacItem("https://example.com/a.las", {datetime: "2024-06-01"});
+  assert.equal(item.properties["pc:count"], 10);
+  assert.equal(item.properties["proj:code"], "EPSG:32617");
+  assert.equal(item.assets.data.type, "application/vnd.las");
+  file.free(); points.free();
+});
+
 test("COG validation profiles inspect uploaded block trailers", () => {
   const raster = terrio.createRaster(null, {size: [64, 64], burn: [7]});
   const bytes = raster.toBytes("input.tif", {format: "COG", compress: "DEFLATE"});

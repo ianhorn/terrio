@@ -1,0 +1,42 @@
+//! The options of `stacItem`, for rasters and point clouds.
+use crate::parse_options;
+use serde::Deserialize;
+use terrio::stac_item::StacItemOptions;
+use wasm_bindgen::prelude::*;
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Args {
+    id: Option<String>,
+    datetime: Option<String>,
+    collection: Option<String>,
+    collection_url: Option<String>,
+    properties: serde_json::Map<String, serde_json::Value>,
+    extensions: Vec<String>,
+    asset_name: Option<String>,
+    asset_media_type: Option<String>,
+    asset_roles: Option<Vec<String>>,
+    stats: bool,
+    densify_geom: usize,
+    geom_precision: Option<u8>,
+}
+
+pub(crate) fn options(options: &JsValue) -> Result<StacItemOptions, JsError> {
+    let a: Args = parse_options(options)?;
+    let defaults = StacItemOptions::default();
+    Ok(StacItemOptions {
+        id: a.id,
+        datetime: a.datetime,
+        collection: a.collection,
+        collection_url: a.collection_url,
+        properties: a.properties,
+        extensions: a.extensions,
+        asset_name: a.asset_name.unwrap_or(defaults.asset_name),
+        asset_href: None,
+        asset_media_type: a.asset_media_type,
+        asset_roles: a.asset_roles.unwrap_or(defaults.asset_roles),
+        statistics: a.stats,
+        densify: a.densify_geom,
+        precision: a.geom_precision,
+    })
+}

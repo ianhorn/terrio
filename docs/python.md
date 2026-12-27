@@ -1244,6 +1244,19 @@ each value in its SQLite storage class. Going past a limit raises `ResourceLimit
 `WITHOUT ROWID` or virtual table, a pending write-ahead log or hot journal raise
 `UnsupportedError`. See [the policies and limits](cli.md#geopackage-stored-tables).
 
+## STAC items
+
+```python
+item = terrio.create_stac_raster("scene.tif", datetime="2024-06-01T10:30:00Z", stats=True)  # a dict
+terrio.create_stac_raster("scene.tif", "items/scene.json", properties={"platform": "s2a"})  # also written
+terrio.create_stac_pointcloud("tile.copc.laz", "items/tile.json")
+```
+
+`create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
+(which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
+`pystac.Item.from_dict(item)` takes it. See the options and defaults of
+[`terrio stac-raster`](cli.md#stac-raster) and [`terrio stac-pointcloud`](cli.md#stac-pointcloud).
+
 ## COG validation
 
 ```python
