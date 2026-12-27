@@ -3,12 +3,12 @@
 //! What a STAC Item says of a point cloud: the pointcloud 2.0 extension's fields, the CRS and
 //! bounds, and the time of its points.
 
-use super::info::{PointStatistics, point_cloud_info};
+use super::info::{DimensionStatistics, PointStatistics, point_cloud_info};
 use super::stac_fields::{las_crs, schemas};
 use super::{PointCloudReader, names};
-use crate::Result;
 use crate::drivers::vector::datetime::parse_date;
-use crate::stac_item::{Described, StacItemOptions, crs_properties, times};
+use crate::stac_item::{Described, ItemStatistics, StacItemOptions, crs_properties, times};
+use crate::{Error, Result};
 use serde_json::{Map, Value, json};
 
 const POINTCLOUD: &str = "https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json";
@@ -38,9 +38,15 @@ const LEAP_SECONDS: [&str; 18] = [
     "2017-01-01",
 ];
 
-/// Describes an open point cloud from its header; its points are read only for statistics.
+/// Describes an open point cloud from its header, and from its points for statistics.
 pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions) -> Result<Described> {
-    let statistics = if options.statistics { point_cloud_info(reader, true)?.statistics } else { None };
+    let statistics = match options.statistics {
+        ItemStatistics::Exact => point_cloud_info(reader, true)?.statistics,
+        ItemStatistics::Sample => {
+            return Err(Error::Unsupported("the statistics of a point cloud are not sampled: exact or none".into()));
+        }
+        ItemStatistics::None => None,
+    };
     let mut properties = times(options.datetime.as_deref(), "point cloud", || {
         gps_times(reader, statistics.as_ref()).map(|(start, end)| (start, Some(end))).or_else(|| creation_time(reader).map(|t| (t, None)))
     })?;
@@ -50,7 +56,7 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
     properties.insert("pc:count".into(), json!(header.point_count));
     properties.insert("pc:type".into(), json!("lidar"));
     if let Some(s) = &statistics {
-        let list = statistics_of(s, &schemas);
+        let list = statistics_of(s, &schemas, header.point_count);
         if !list.is_empty() {
             properties.insert("pc:statistics".into(), json!(list));
         }
@@ -83,9 +89,9 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
     })
 }
 
-/// `pc:statistics`: the dimensions' ranges and means, under the names and in the order of
-/// `schemas`.
-fn statistics_of(statistics: &PointStatistics, schemas: &[Value]) -> Vec<Value> {
+/// `pc:statistics`: the dimensions' statistics, under the names and in the order of `schemas`. The
+/// overlap flag, which `schemas` lists for point formats without one too, is 0 there, as in PDAL.
+fn statistics_of(statistics: &PointStatistics, schemas: &[Value], points: u64) -> Vec<Value> {
     let mut out = Vec::new();
     for (position, schema) in schemas.iter().enumerate() {
         let Some(name) = schema["name"].as_str() else { continue };
@@ -95,11 +101,16 @@ fn statistics_of(statistics: &PointStatistics, schemas: &[Value]) -> Vec<Value> 
                 || names::pdal_standard_ignore_case(ours) == Some(name)
                 || (name == "ScanAngleRank" && ours == "scan_angle")
         };
-        let Some(d) = statistics.dimensions.iter().find(|d| same(&d.name)) else { continue };
+        let found = statistics.dimensions.iter().find(|d| same(&d.name)).cloned();
+        let unset = || DimensionStatistics { name: name.into(), min: 0.0, max: 0.0, mean: 0.0, count: points, variance: 0.0 };
+        let Some(d) = found.or_else(|| (name == "Overlap" && points > 0).then(unset)) else { continue };
         let mut entry = Map::new();
         entry.insert("name".into(), json!(name));
         entry.insert("position".into(), json!(position));
-        for (key, value) in [("minimum", d.min), ("maximum", d.max), ("average", d.mean)] {
+        entry.insert("count".into(), json!(d.count));
+        let numbers =
+            [("minimum", d.min), ("maximum", d.max), ("average", d.mean), ("stddev", d.variance.sqrt()), ("variance", d.variance)];
+        for (key, value) in numbers {
             if value.is_finite() {
                 entry.insert(key.into(), json!(value));
             }

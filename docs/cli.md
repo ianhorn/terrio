@@ -483,7 +483,7 @@ mask-report difference.
 
 ```sh
 terrio stac-pointcloud tile.copc.laz                                  # print it
-terrio stac-pointcloud tile.laz -o items/tile.json --stats            # beside the data, with statistics
+terrio stac-pointcloud tile.laz -o items/tile.json --stats none       # beside the data, from its header
 terrio stac-pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
   --collection lidar --collection-url ../collection.json
 ```
@@ -491,13 +491,14 @@ terrio stac-pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
 `stac-pointcloud` creates the [STAC](https://stacspec.org) 1.1 Item of one point cloud (LAS, LAZ,
 COPC, EPT, PLY or E57): its footprint in longitude and latitude, the projection extension's CRS and
 bounds, and the pointcloud 2.0 extension's `pc:count`, `pc:type` (`lidar`; `--property pc:type=eopc`
-replaces it) and `pc:schemas`, the dimensions under PDAL's names. Only the header is read, but a remote
-LAS or LAZ file that is not COPC is downloaded whole; `--stats` adds `pc:statistics`, reading every
-point.
+replaces it) and `pc:schemas`, the dimensions under PDAL's names. Every point is read for `pc:statistics`, as
+`pdal info --stac` does: each dimension's count, minimum, maximum, average, standard deviation and
+variance. `--stats none` leaves them out and reads only the header, but a remote LAS or LAZ file that
+is not COPC is still downloaded whole.
 
 - `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it
-  is the time of the first and last points, from a COPC header or `--stats`, when they are stored as
-  adjusted standard GPS time (converted to UTC), else the header's creation date, which is that of
+  is the time of the first and last points, from the statistics or a COPC header, when they are stored
+  as adjusted standard GPS time (converted to UTC), else the header's creation date, which is that of
   the file and not always of the survey.
 - The geometry and `bbox` are those of the horizontal bounds, and `proj:bbox` has the heights. A
   compound CRS without a code is written as `proj:projjson`, vertical CRS included.
@@ -507,15 +508,25 @@ point.
 
 ```sh
 terrio stac-raster scene.tif --datetime 2024-06-01T10:30:00Z          # print it
-terrio stac-raster scene.tif -o items/scene.json --stats               # beside the data, with statistics
+terrio stac-raster dem.tif -o items/dem.json --stats exact             # beside the data: a DEM
+terrio stac-raster ortho.tif -o items/ortho.json --stats sample        # imagery
 terrio stac-raster s3://bucket/cog.tif --datetime 2024-06-01/2024-06-30 \
   --collection sentinel --collection-url ../collection.json --property platform=s2a
 ```
 
 `stac-raster` creates the [STAC](https://stacspec.org) 1.1 Item of a raster, as `rio stac` does: its
 footprint in longitude and latitude, the projection extension's CRS and grid, and one asset with its
-`bands` (data type, nodata, unit, scale, offset and the EO extension's common names). Only the header
-is read, locally or remotely; `--stats` adds each band's exact statistics, reading every pixel.
+`bands` (data type, nodata, unit, scale, offset, the EO extension's common names and statistics).
+
+| `--stats` | Reads | Use it for |
+|---|---|---|
+| `exact` (default) | every pixel | **DEMs** and other measurements, whose minimum and maximum matter |
+| `sample` | the most detailed overview of at most 1024 x 1024 pixels, else the smallest one, else blocks spread over the raster | orthoimagery and other pictures, large remote files, many files |
+| `none` | the header | items without statistics |
+
+A sample's mean and standard deviation are close to the exact ones, but it can miss the highest and
+lowest pixels, and averaged overviews smooth them: use `exact` for DEMs. `rio stac` samples. The item
+does not say which was used. A raster of at most 1024 x 1024 pixels is always read whole.
 `terrio info`, `STAC:` and `STACIT:` names open the items ([formats](formats.md#stac)).
 
 - `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it

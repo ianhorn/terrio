@@ -1247,14 +1247,16 @@ each value in its SQLite storage class. Going past a limit raises `ResourceLimit
 ## STAC items
 
 ```python
-item = terrio.create_stac_raster("scene.tif", datetime="2024-06-01T10:30:00Z", stats=True)  # a dict
+item = terrio.create_stac_raster("scene.tif", datetime="2024-06-01T10:30:00Z")  # a dict
 terrio.create_stac_raster("scene.tif", "items/scene.json", properties={"platform": "s2a"})  # also written
 terrio.create_stac_pointcloud("tile.copc.laz", "items/tile.json")
 ```
 
 `create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
 (which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
-`pystac.Item.from_dict(item)` takes it. See the options and defaults of
+`pystac.Item.from_dict(item)` takes it. Both read every pixel or point for statistics
+(`stats="exact"`, recommended for DEMs); `stats="sample"` estimates those of a raster from a small
+overview, enough for imagery, and `stats="none"` reads only the header. See the options and defaults of
 [`terrio stac-raster`](cli.md#stac-raster) and [`terrio stac-pointcloud`](cli.md#stac-pointcloud).
 
 ## COG validation

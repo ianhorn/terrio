@@ -7,37 +7,77 @@
 //! creates it, and of a point cloud.
 
 use serde_json::Value;
-use terrio::stac_item::{StacItemOptions, create_stac_pointcloud, create_stac_raster, write_stac_pointcloud, write_stac_raster};
+use terrio::stac_item::{
+    ItemStatistics, StacItemOptions, create_stac_pointcloud, create_stac_raster, write_stac_pointcloud, write_stac_raster,
+};
 use terrio::{Error, Result};
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RasterStats {
+    /// Every pixel, which reads the whole raster: best for elevations and other measurements.
+    Exact,
+    /// The pixels of a small overview, or of blocks spread over the raster: fast, and enough for
+    /// imagery, but the minimum and maximum may be missed.
+    Sample,
+    /// No statistics: only the header is read.
+    None,
+}
+
+impl From<RasterStats> for ItemStatistics {
+    fn from(s: RasterStats) -> Self {
+        match s {
+            RasterStats::Exact => Self::Exact,
+            RasterStats::Sample => Self::Sample,
+            RasterStats::None => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PointStats {
+    /// Every point, which reads the whole point cloud.
+    Exact,
+    /// No statistics: only the header is read, but a remote LAS or LAZ that is not COPC is still
+    /// downloaded whole.
+    None,
+}
+
+impl From<PointStats> for ItemStatistics {
+    fn from(s: PointStats) -> Self {
+        match s {
+            PointStats::Exact => Self::Exact,
+            PointStats::None => Self::None,
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub struct RasterArgs {
-    /// The raster to describe: a path, URL or cloud object. Its header alone is read.
+    /// The raster to describe: a path, URL or cloud object.
     input: String,
     /// When the data were acquired: a date-time, a date, or START/END; UTC without an offset. By
     /// default, the file's ACQUISITIONDATETIME or TIFFTAG_DATETIME.
     #[arg(long, short = 'd', value_name = "DATETIME")]
     datetime: Option<String>,
-    /// Add each band's statistics (reads every pixel).
-    #[arg(long)]
-    stats: bool,
+    /// The bands' statistics: from every pixel, from a sample, or none.
+    #[arg(long, value_enum, default_value_t = RasterStats::Exact)]
+    stats: RasterStats,
     #[command(flatten)]
     item: ItemArgs,
 }
 
 #[derive(clap::Args)]
 pub struct PointCloudArgs {
-    /// The point cloud (LAS, LAZ, COPC, EPT, PLY, E57) to describe: a path, URL or cloud object. Its
-    /// header alone is read, but a remote LAS or LAZ that is not COPC is downloaded whole.
+    /// The point cloud (LAS, LAZ, COPC, EPT, PLY, E57) to describe: a path, URL or cloud object.
     input: String,
     /// When the data were acquired: a date-time, a date, or START/END; UTC without an offset. By
-    /// default, the GPS times of the points when a COPC header or --stats gives them as dates, else
-    /// the header's creation date.
+    /// default, the GPS times of the points when they are dates, else the header's creation date.
+    /// With --stats none, only a COPC header gives the times of the points.
     #[arg(long, short = 'd', value_name = "DATETIME")]
     datetime: Option<String>,
-    /// Add each dimension's statistics (reads every point).
-    #[arg(long)]
-    stats: bool,
+    /// The dimensions' statistics: from every point, or none.
+    #[arg(long, value_enum, default_value_t = PointStats::Exact)]
+    stats: PointStats,
     #[command(flatten)]
     item: ItemArgs,
 }
@@ -92,14 +132,14 @@ type Create = fn(&str, &StacItemOptions) -> Result<Value>;
 type Write = fn(&str, &str, &StacItemOptions) -> Result<Value>;
 
 pub fn run_raster(a: RasterArgs) -> Result<()> {
-    run(&a.input, a.datetime, a.stats, a.item, create_stac_raster, write_stac_raster)
+    run(&a.input, a.datetime, a.stats.into(), a.item, create_stac_raster, write_stac_raster)
 }
 
 pub fn run_pointcloud(a: PointCloudArgs) -> Result<()> {
-    run(&a.input, a.datetime, a.stats, a.item, create_stac_pointcloud, write_stac_pointcloud)
+    run(&a.input, a.datetime, a.stats.into(), a.item, create_stac_pointcloud, write_stac_pointcloud)
 }
 
-fn run(input: &str, datetime: Option<String>, statistics: bool, a: ItemArgs, create: Create, write: Write) -> Result<()> {
+fn run(input: &str, datetime: Option<String>, statistics: ItemStatistics, a: ItemArgs, create: Create, write: Write) -> Result<()> {
     let mut properties = serde_json::Map::new();
     for property in &a.properties {
         let (name, value) = property

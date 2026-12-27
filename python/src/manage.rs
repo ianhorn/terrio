@@ -82,7 +82,7 @@ fn stac_options<'py>(
     asset_href: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
-    stats: bool,
+    stats: &str,
     densify_geom: usize,
     geom_precision: Option<u8>,
 ) -> PyResult<terrio::stac_item::StacItemOptions> {
@@ -102,7 +102,7 @@ fn stac_options<'py>(
         asset_href,
         asset_media_type,
         asset_roles: asset_roles.unwrap_or_else(|| vec!["data".into()]),
-        statistics: stats,
+        statistics: stats.parse().map_err(crate::to_py)?,
         densify: densify_geom,
         precision: geom_precision,
     })
@@ -114,7 +114,7 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 }
 
 /// Creates the STAC 1.1 Item of a point cloud (LAS, LAZ, COPC, EPT, PLY or E57): its footprint in
-/// longitude and latitude, CRS, point count and dimensions. Only the header is read unless `stats` is set.
+/// longitude and latitude, CRS, point count and dimensions. With `stats="none"`, only the header is read.
 ///
 /// Args:
 ///     src: The path or URL of a point cloud.
@@ -122,7 +122,7 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 ///         linked relative to it.
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
-///         offset. By default, the GPS times of the points (from a COPC header or `stats`), else the
+///         offset. By default, the GPS times of the points (from a COPC header or the statistics), else the
 ///         header's creation date.
 ///     collection: The id of the item's collection.
 ///     collection_url: The href of the collection's link (by default, its id).
@@ -132,7 +132,7 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 ///     asset_href: The asset's href.
 ///     asset_media_type: The asset's media type (by default, the format's).
 ///     asset_roles: The asset's roles (by default, `["data"]`).
-///     stats: Add each dimension's statistics, reading every point.
+///     stats: The statistics of each dimension: `"exact"`, from every point, or `"none"`.
 ///     densify_geom: Points added along each edge of the footprint.
 ///     geom_precision: Decimals to round the footprint's coordinates to.
 ///
@@ -142,7 +142,7 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats=false, densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_pointcloud<'py>(
     py: Python<'py>,
@@ -158,7 +158,7 @@ fn create_stac_pointcloud<'py>(
     asset_href: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
-    stats: bool,
+    stats: &str,
     densify_geom: usize,
     geom_precision: Option<u8>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -191,7 +191,7 @@ fn create_stac_pointcloud<'py>(
 }
 
 /// Creates the STAC 1.1 Item of a raster, as `rio stac` does: its footprint in longitude and
-/// latitude, CRS, grid and bands. Only the header is read unless `stats` is set.
+/// latitude, CRS, grid and bands. With `stats="none"`, only the header is read.
 ///
 /// Args:
 ///     src: The path or URL of a raster, or an open `terrio.Raster`, which needs `id` and `asset_href`.
@@ -208,7 +208,8 @@ fn create_stac_pointcloud<'py>(
 ///     asset_href: The asset's href.
 ///     asset_media_type: The asset's media type (by default, the format's).
 ///     asset_roles: The asset's roles (by default, `["data"]`).
-///     stats: Add each band's statistics, reading every pixel.
+///     stats: The statistics of each band: `"exact"`, from every pixel (best for elevations);
+///         `"sample"`, from a small overview or some blocks (enough for imagery); or `"none"`.
 ///     densify_geom: Points added along each edge of the footprint.
 ///     geom_precision: Decimals to round the footprint's coordinates to.
 ///
@@ -218,7 +219,7 @@ fn create_stac_pointcloud<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats=false, densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_raster<'py>(
     py: Python<'py>,
@@ -234,7 +235,7 @@ fn create_stac_raster<'py>(
     asset_href: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
-    stats: bool,
+    stats: &str,
     densify_geom: usize,
     geom_precision: Option<u8>,
 ) -> PyResult<Bound<'py, PyAny>> {

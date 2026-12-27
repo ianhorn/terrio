@@ -16,7 +16,7 @@ struct Args {
     asset_name: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
-    stats: bool,
+    stats: Option<String>,
     densify_geom: usize,
     geom_precision: Option<u8>,
 }
@@ -35,7 +35,7 @@ pub(crate) fn options(options: &JsValue) -> Result<StacItemOptions, JsError> {
         asset_href: None,
         asset_media_type: a.asset_media_type,
         asset_roles: a.asset_roles.unwrap_or(defaults.asset_roles),
-        statistics: a.stats,
+        statistics: a.stats.map_or(Ok(defaults.statistics), |s| s.parse()).map_err(crate::js_err)?,
         densify: a.densify_geom,
         precision: a.geom_precision,
     })

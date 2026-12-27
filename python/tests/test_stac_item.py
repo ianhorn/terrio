@@ -21,7 +21,7 @@ def test_item_of_a_path_is_returned_and_written(raster, tmp_path):
     raster.write(str(tmp_path / "a.tif"))
     out = tmp_path / "a.json"
     item = terrio.create_stac_raster(
-        tmp_path / "a.tif", out, datetime="2024-06-01", properties={"gsd": 10}, stats=True
+        tmp_path / "a.tif", out, datetime="2024-06-01", properties={"gsd": 10}
     )
     assert json.loads(out.read_text()) == item
     assert item["id"] == "a"
@@ -30,6 +30,15 @@ def test_item_of_a_path_is_returned_and_written(raster, tmp_path):
     asset = item["assets"]["data"]
     assert asset["href"] == "./a.tif"
     assert asset["bands"][0]["statistics"]["maximum"] == 31
+
+
+def test_statistics_are_exact_sampled_or_none(raster, tmp_path):
+    raster.write(str(tmp_path / "a.tif"))
+    for stats, found in [("exact", True), ("sample", True), ("none", False)]:
+        item = terrio.create_stac_raster(tmp_path / "a.tif", datetime="2024-06-01", stats=stats)
+        assert ("statistics" in item["assets"]["data"]["bands"][0]) == found
+    with pytest.raises(terrio.InvalidArgumentError, match="exact, sample or none"):
+        terrio.create_stac_raster(tmp_path / "a.tif", datetime="2024-06-01", stats="all")
 
 
 def test_item_of_an_open_raster_needs_its_location(raster):
@@ -54,7 +63,9 @@ def test_item_of_a_point_cloud(tmp_path):
         {"x": 500000 + axis, "y": 4000000 + axis, "z": axis}, crs="EPSG:32617"
     )
     cloud.write(str(path))
-    item = terrio.create_stac_pointcloud(path, datetime="2024-06-01/2024-06-02", stats=True)
+    item = terrio.create_stac_pointcloud(path, datetime="2024-06-01/2024-06-02")
     assert item["properties"]["pc:count"] == 10
     assert item["properties"]["pc:statistics"][2]["maximum"] == 9
     assert item["properties"]["end_datetime"] == "2024-06-02T00:00:00Z"
+    header = terrio.create_stac_pointcloud(path, datetime="2024-06-01", stats="none")
+    assert "pc:statistics" not in header["properties"]

@@ -73,7 +73,7 @@ fn describes_the_grid_and_bands() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write(d, "a.b.tif", Some(32611), (16, 8), UTM, |_| {});
-    let v = item(d, &["a.b.tif", "--datetime", "2024-06-01T12:00:00+02:00", "--stats"]);
+    let v = item(d, &["a.b.tif", "--datetime", "2024-06-01T12:00:00+02:00"]);
     assert_eq!((&v["type"], &v["stac_version"], &v["id"]), (&json!("Feature"), &json!("1.1.0"), &json!("a.b")));
     let p = &v["properties"];
     assert_eq!(p["datetime"], "2024-06-01T10:00:00Z");
@@ -95,8 +95,8 @@ fn describes_the_grid_and_bands() {
     // EPSG:32611's central meridian is 117 W, which x = 500000 is on.
     let bbox: [f64; 4] = serde_json::from_value(v["bbox"].clone()).unwrap();
     assert!((bbox[0] + 117.0).abs() < 1e-9 && (36.14..36.15).contains(&bbox[3]), "{bbox:?}");
-    // The statistics are read only when asked for.
-    assert!(item(d, &["a.b.tif", WHEN[0], WHEN[1]])["assets"]["data"]["bands"][0].get("statistics").is_none());
+    // The statistics can be left out.
+    assert!(item(d, &["a.b.tif", WHEN[0], WHEN[1], "--stats", "none"])["assets"]["data"]["bands"][0].get("statistics").is_none());
 }
 
 #[test]
@@ -277,11 +277,41 @@ fn utm17() -> terrio::crs::SpatialRef {
 const NEW_YEAR_2017: f64 = 1930.0 * 604_800.0 - 1e9 + 18.0;
 
 #[test]
+fn sampled_statistics_read_an_overview_or_some_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // 3000 x 3000 pixels of 1 with one of 9, which the samples miss.
+    let spike = |ds: &mut terrio::RasterDataset| {
+        let mut values = vec![1.0; 9_000_000];
+        values[1501 * 3000 + 1501] = 9.0;
+        let cfg = terrio::RasterConfig { cols: 3000, rows: 3000, data_type: terrio::DataType::U8, ..Default::default() };
+        ds.raster = terrio::Raster::from_data(cfg, values).unwrap();
+        ds.raster.crs.epsg = Some(32611);
+        ds.set_geo_transform(UTM);
+    };
+    write(d, "plain.tif", Some(32611), (4, 4), UTM, spike);
+    ok(d, &["convert", "plain.tif", "cog.tif", "-f", "COG", "--co", "OVERVIEW_RESAMPLING=NEAREST"]);
+    let statistics =
+        |name: &str, stats: &str| item(d, &[name, WHEN[0], WHEN[1], "--stats", stats])["assets"]["data"]["bands"][0]["statistics"].clone();
+    for name in ["plain.tif", "cog.tif"] {
+        assert_eq!(statistics(name, "exact")["maximum"], 9.0, "{name}");
+        let s = statistics(name, "sample");
+        assert_eq!((&s["minimum"], &s["mean"], &s["valid_percent"]), (&json!(1.0), &json!(1.0), &json!(100.0)), "{name}");
+        assert_eq!(statistics(name, "none"), Value::Null);
+    }
+    // A small raster is read whole.
+    write(d, "small.tif", Some(32611), (16, 8), UTM, |_| {});
+    assert_eq!(statistics("small.tif", "sample"), statistics("small.tif", "exact"));
+    write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
+    refused(d, "stac-pointcloud", &["a.laz", "--stats", "sample"], "possible values: exact, none");
+}
+
+#[test]
 fn describes_point_clouds() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
-    let v = points_item(d, &["a.laz", "--stats"]);
+    let v = points_item(d, &["a.laz"]);
     let p = &v["properties"];
     assert_eq!((&v["id"], &p["pc:count"], &p["pc:type"]), (&json!("a"), &json!(10), &json!("lidar")));
     assert_eq!(p["proj:code"], "EPSG:32617");
@@ -290,7 +320,13 @@ fn describes_point_clouds() {
     let schemas = p["pc:schemas"].as_array().unwrap();
     assert_eq!(schemas[0], json!({ "name": "X", "type": "floating", "size": 8 }));
     let statistics = p["pc:statistics"].as_array().unwrap();
-    assert_eq!(statistics[2], json!({ "name": "Z", "position": 2, "minimum": 100.0, "maximum": 109.0, "average": 104.5 }));
+    let z = &statistics[2];
+    assert_eq!((&z["name"], &z["position"], &z["count"]), (&json!("Z"), &json!(2), &json!(10)));
+    assert_eq!((&z["minimum"], &z["maximum"], &z["average"]), (&json!(100.0), &json!(109.0), &json!(104.5)));
+    // The sample variance of ten consecutive integers, as PDAL has it.
+    let variance = z["variance"].as_f64().unwrap();
+    assert!((variance - 82.5 / 9.0).abs() < 1e-9 && (z["stddev"].as_f64().unwrap() - variance.sqrt()).abs() < 1e-12, "{z}");
+    assert_eq!(statistics.len(), schemas.len());
     for s in statistics {
         assert_eq!(schemas[s["position"].as_u64().unwrap() as usize]["name"], s["name"]);
     }
@@ -303,8 +339,8 @@ fn describes_point_clouds() {
     assert!((bbox[0] + 81.0).abs() < 1e-9 && (36.14..36.15).contains(&bbox[1]), "{bbox:?}");
     let extensions = v["stac_extensions"].to_string();
     assert!(extensions.contains("/pointcloud/v2.0.0/") && !extensions.contains("/raster/"), "{extensions}");
-    // The points are not read for their times: the header's date is.
-    let p = points_item(d, &["a.laz", "-p", "pc:type=eopc"])["properties"].clone();
+    // Without statistics, the points are not read for their times: the header's date is.
+    let p = points_item(d, &["a.laz", "--stats", "none", "-p", "pc:type=eopc"])["properties"].clone();
     assert_eq!((&p["datetime"], &p["pc:type"]), (&json!("2020-02-29T00:00:00Z"), &json!("eopc")));
     assert!(p.get("pc:statistics").is_none());
 }
@@ -314,7 +350,7 @@ fn copc_headers_give_the_times_of_the_points() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_points(d, "a.copc.laz", utm17(), NEW_YEAR_2017, 1.0);
-    let v = points_item(d, &["a.copc.laz"]);
+    let v = points_item(d, &["a.copc.laz", "--stats", "none"]);
     assert_eq!(v["properties"]["start_datetime"], "2017-01-01T00:00:00Z");
     assert_eq!(v["assets"]["data"]["type"], "application/vnd.laszip+copc");
     assert_eq!(points_item(d, &["a.copc.laz", WHEN[0], WHEN[1]])["properties"]["datetime"], "2024-06-01T00:00:00Z");

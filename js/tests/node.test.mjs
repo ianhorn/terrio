@@ -4811,7 +4811,7 @@ test("palette XML nesting fails as an error without trapping", () => {
 
 test("stacItem describes a raster at its location", () => {
   const raster = terrio.createRaster(null, {size: [8, 4], burn: [7], crs: "EPSG:32611", bbox: [500000, 3999960, 500080, 4000000]});
-  const item = raster.stacItem("https://example.com/a.tif", {datetime: "2024-06-01", collection: "c", stats: true, properties: {gsd: 10}});
+  const item = raster.stacItem("https://example.com/a.tif", {datetime: "2024-06-01", collection: "c", properties: {gsd: 10}});
   assert.equal(item.id, "a");
   assert.equal(item.assets.data.href, "https://example.com/a.tif");
   assert.deepEqual(item.properties["proj:shape"], [4, 8]);
@@ -4819,6 +4819,8 @@ test("stacItem describes a raster at its location", () => {
   assert.equal(item.properties.gsd, 10);
   assert.equal(item.links[0].rel, "collection");
   assert.equal(item.assets.data.bands[0].statistics.mean, 7);
+  assert.equal(raster.stacItem("a.tif", {datetime: "2024-06-01", stats: "sample"}).assets.data.bands[0].statistics.mean, 7);
+  assert.equal(raster.stacItem("a.tif", {datetime: "2024-06-01", stats: "none"}).assets.data.bands[0].statistics, undefined);
   assert.throws(() => raster.stacItem("a.tif", {}), /give a datetime/);
   assert.throws(() => raster.stacItem("a.tif", {unknown: true}), /unknown field/);
   raster.free();
@@ -4832,6 +4834,8 @@ test("stacItem describes a point cloud", { skip: needs("pointcloud") }, () => {
   assert.equal(item.properties["pc:count"], 10);
   assert.equal(item.properties["proj:code"], "EPSG:32617");
   assert.equal(item.assets.data.type, "application/vnd.las");
+  assert.equal(item.properties["pc:statistics"][2].average, 4.5);
+  assert.equal(file.stacItem("a.las", {datetime: "2024-06-01", stats: "none"}).properties["pc:statistics"], undefined);
   file.free(); points.free();
 });
 

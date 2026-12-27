@@ -2895,7 +2895,7 @@ def create_stac_pointcloud(
     asset_href: str | None = None,
     asset_media_type: str | None = None,
     asset_roles: Sequence[str] | None = None,
-    stats: bool = False,
+    stats: Literal["exact", "none"] = "exact",
     densify_geom: int = 0,
     geom_precision: int | None = None,
 ) -> dict[str, Any]: ...
@@ -2913,7 +2913,7 @@ def create_stac_raster(
     asset_href: str | None = None,
     asset_media_type: str | None = None,
     asset_roles: Sequence[str] | None = None,
-    stats: bool = False,
+    stats: Literal["exact", "sample", "none"] = "exact",
     densify_geom: int = 0,
     geom_precision: int | None = None,
 ) -> dict[str, Any]: ...

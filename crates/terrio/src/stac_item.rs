@@ -12,13 +12,14 @@
 //!
 //! Items follow STAC 1.1 with the projection 2.0 extension, and for rasters (`bands`) the raster
 //! 2.0 and EO 2.0 ones, for point clouds the pointcloud 2.0 one, declared only when their fields
-//! are present. Only a dataset's header is read, unless statistics are asked for.
+//! are present. Every pixel or point is read for their statistics, and only the
+//! header without them ([`StacItemOptions::statistics`]).
 
 use crate::cog::LazyRaster;
 use crate::crs::{SpatialRef, Transformer};
 use crate::drivers::vector::datetime::{format_date, format_datetime, parse_date, parse_datetime};
 use crate::formats::RasterDriver;
-use crate::info::{InfoOptions, RasterInfo, lazy_raster_info};
+use crate::info::{InfoOptions, RasterInfo, lazy_raster_info, sampled_band_statistics};
 use crate::vfs::Location;
 use crate::vsi::redact_diagnostic_location;
 use crate::{Error, Result};
@@ -34,6 +35,33 @@ const EO: &str = "https://stac-extensions.github.io/eo/v2.0.0/schema.json";
 const LON_EPS: f64 = 1e-9;
 
 const MAX_DENSIFY: usize = 10_000;
+
+/// Which pixels or points the statistics of an item are computed from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItemStatistics {
+    /// All of them, which reads the whole dataset: for data whose values are measurements, such as
+    /// elevations.
+    #[default]
+    Exact,
+    /// A sample of a raster's pixels: those of a small overview, else of blocks spread over it. The
+    /// minimum and maximum may be missed. Enough to display imagery. Not for point clouds.
+    Sample,
+    /// None: the item has no statistics, and only the header is read.
+    None,
+}
+
+impl std::str::FromStr for ItemStatistics {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "exact" => Ok(Self::Exact),
+            "sample" => Ok(Self::Sample),
+            "none" => Ok(Self::None),
+            _ => Err(Error::InvalidArgument(format!("unknown statistics '{s}': exact, sample or none"))),
+        }
+    }
+}
 
 /// Options for [`create_stac_raster`] and `create_stac_pointcloud`.
 #[derive(Debug, Clone)]
@@ -64,8 +92,8 @@ pub struct StacItemOptions {
     pub asset_media_type: Option<String>,
     /// The asset's roles.
     pub asset_roles: Vec<String>,
-    /// Add each band's or dimension's statistics, which reads every pixel or point.
-    pub statistics: bool,
+    /// The statistics of each band or dimension.
+    pub statistics: ItemStatistics,
     /// Points added along each edge of the footprint, which follow edges that are curved in
     /// longitude and latitude; 10,000 at most.
     pub densify: usize,
@@ -86,7 +114,7 @@ impl Default for StacItemOptions {
             asset_href: None,
             asset_media_type: None,
             asset_roles: vec!["data".into()],
-            statistics: false,
+            statistics: ItemStatistics::default(),
             densify: 0,
             precision: None,
         }
@@ -197,7 +225,14 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
         let recorded = |(key, domain)| raster.metadata_item(key, domain).and_then(|v| instant(&v));
         [("ACQUISITIONDATETIME", "IMAGERY"), ("TIFFTAG_DATETIME", "")].into_iter().find_map(recorded).map(|t| (t, None))
     })?;
-    let info = lazy_raster_info(raster, &InfoOptions { statistics: options.statistics, histogram: false })?;
+    let exact = options.statistics == ItemStatistics::Exact;
+    let mut info = lazy_raster_info(raster, &InfoOptions { statistics: exact, histogram: false })?;
+    let mut pixels = info.size[0] as u64 * info.size[1] as u64;
+    if options.statistics == ItemStatistics::Sample {
+        let (statistics, sampled) = sampled_band_statistics(raster)?;
+        info.bands.iter_mut().zip(statistics).for_each(|(band, s)| band.statistics = s);
+        pixels = sampled;
+    }
     let header = raster.header();
     let crs = raster.crs();
     let placed = raster.has_geo_transform();
@@ -215,7 +250,8 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
         properties.insert("eo:cloud_cover".into(), json!(cover));
     }
     let sampling = raster.metadata_item("AREA_OR_POINT", "");
-    let bands: Vec<Value> = (0..info.bands.len()).map(|b| band(&info, b, sampling.as_deref(), header.band_color_interp(b + 1))).collect();
+    let bands: Vec<Value> =
+        (0..info.bands.len()).map(|b| band(&info, b, pixels, sampling.as_deref(), header.band_color_interp(b + 1))).collect();
     let uses = |prefix: &str| {
         let has = |m: &Map<String, Value>| m.keys().any(|k| k.starts_with(prefix));
         has(&properties) || bands.iter().filter_map(Value::as_object).any(has)
@@ -424,7 +460,7 @@ pub(crate) fn crs_properties(properties: &mut Map<String, Value>, crs: &SpatialR
 }
 
 /// One entry of the asset's `bands`.
-fn band(info: &RasterInfo, index: usize, sampling: Option<&str>, color: &str) -> Value {
+fn band(info: &RasterInfo, index: usize, pixels: u64, sampling: Option<&str>, color: &str) -> Value {
     let b = &info.bands[index];
     let mut out = Map::new();
     out.insert("name".into(), json!(format!("b{}", b.band)));
@@ -446,13 +482,12 @@ fn band(info: &RasterInfo, index: usize, sampling: Option<&str>, color: &str) ->
         out.insert("unit".into(), json!(unit));
     }
     if let Some(s) = &b.statistics {
-        let pixels = info.size[0] as f64 * info.size[1] as f64;
         let members = [
             ("minimum", s.min),
             ("maximum", s.max),
             ("mean", s.mean),
             ("stddev", s.std_dev),
-            ("valid_percent", s.valid_count as f64 / pixels * 100.0),
+            ("valid_percent", s.valid_count as f64 / pixels as f64 * 100.0),
         ];
         // Infinite pixels give statistics JSON has no numbers for.
         let members: Map<String, Value> = members.into_iter().filter(|(_, v)| v.is_finite()).map(|(k, v)| (k.into(), json!(v))).collect();
