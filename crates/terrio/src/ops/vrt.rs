@@ -29,8 +29,8 @@
 mod virtual_raster;
 pub use virtual_raster::{SUPPLIED_VRT_DEPTH, SuppliedSource, VirtualRaster, open_virtual_raster};
 pub(crate) use virtual_raster::{
-    SourceInventoryScope, open_virtual_raster_with_eager_budget, resolve_reference, source_input_paths, source_primary_input_paths,
-    subdataset_parts,
+    SourceInventoryScope, format_subdataset, open_virtual_raster_with_eager_budget, resolve_reference, source_input_paths,
+    source_primary_input_paths, subdataset_parts,
 };
 pub(crate) use virtual_raster::{declared_band_metadata, declared_dataset_metadata};
 
@@ -326,9 +326,10 @@ impl VrtDataset {
         s
     }
 
-    /// Writes the VRT file.
+    /// Writes the VRT file. An output that is not a local file is refused first.
     #[cfg(fs)]
     pub fn write(&self, path: &str) -> Result<()> {
+        crate::dataset::ensure_local_output(path)?;
         Ok(std::fs::write(path, self.to_xml())?)
     }
 
@@ -766,8 +767,10 @@ impl VrtCopySpec {
     }
 
     /// Writes the serialized VRT XML to `dst_path`, resolving relative paths against its parent directory.
+    /// An output that is not a local file is refused first.
     #[cfg(fs)]
     pub fn write(&self, dst_path: &str) -> Result<()> {
+        crate::dataset::ensure_local_output(dst_path)?;
         let vrt_dir = Path::new(dst_path).parent().filter(|p| !p.as_os_str().is_empty()).or(Some(Path::new(".")));
         let xml = self.to_xml(vrt_dir)?;
         Ok(std::fs::write(dst_path, xml)?)
@@ -925,6 +928,78 @@ impl SourceRead<'_> {
         f: impl Fn(f64) -> T + Sync + Send,
     ) -> Result<()> {
         self.read_rows_with_retained(dw, dh, 0..dh, out, retained, f)
+    }
+
+    /// Copies or nearest-neighbour samples directly from native slice `src` into `out` without
+    /// converting samples through `f64`, preserving exact 64-bit integer values.
+    pub(crate) fn read_native_nearest<T: Copy + Sync + Send>(&self, src: &[T], dw: usize, dh: usize, out: &mut [T]) -> Result<()> {
+        debug_assert_eq!(self.resampling, Resampling::Nearest);
+        let rows = 0..dh.min(out.len() / dw.max(1));
+        let Some((w, ra, rb)) = self.rows_window(dw, dh, &rows) else { return Ok(()) };
+        let ow = w.out_size.0;
+        let is_valid = |i: usize| self.valid.is_none_or(|m| m[i]);
+        let first = w.out_off.1 + ra - rows.start;
+        let lines = &mut out[first * dw..(first + rb - ra) * dw];
+        let x0 = w.out_off.0;
+        if self.copies(&w) {
+            let [c0, r0, c1, r1] = self.copy_span(&w);
+            let (a, b) = (ra.max(r0), rb.min(r1));
+            if c0 >= c1 || a >= b {
+                return Ok(());
+            }
+            let (sx, sy) = w.req_off;
+            self.check_reach(sx + c0..sx + c1, sy + a..sy + b)?;
+            crate::par::chunks_mut(lines, dw, |k, line| {
+                let r = ra + k;
+                if !(r0..r1).contains(&r) {
+                    return;
+                }
+                let row = self.at(sx + c0, sy + r);
+                for c in c0..c1 {
+                    let i = row + c - c0;
+                    if is_valid(i) {
+                        line[x0 + c] = src[i];
+                    }
+                }
+            });
+            return Ok(());
+        }
+        let [c0, r0, c1, r1] = self.written(&w);
+        let [sx0, sy0, sx1, sy1] = self.cover();
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return Ok(());
+        }
+        let (a, b) = (ra.max(r0), rb.min(r1));
+        if c0 >= c1 || a >= b {
+            return Ok(());
+        }
+        let (fx, fw) = (w.dreq_off.0, w.dreq_size.0);
+        let incx = fw / ow as f64;
+        let mut sxf = 0.5 * incx + fx + NEAREST_EPS;
+        let xs: Vec<usize> = (0..ow)
+            .map(|_| {
+                let sx = sxf.max(sx0 as f64).min((sx1 - 1) as f64) as usize;
+                sxf += incx;
+                sx
+            })
+            .collect();
+        let written = &xs[c0..c1];
+        let cols = written.iter().min().copied().unwrap_or(0)..written.iter().max().map_or(0, |&x| x + 1);
+        self.check_reach(cols, self.nearest_row(&w, a)..self.nearest_row(&w, b - 1) + 1)?;
+        crate::par::chunks_mut(lines, dw, |k, line| {
+            let r = ra + k;
+            if !(r0..r1).contains(&r) {
+                return;
+            }
+            let sy = self.nearest_row(&w, r);
+            for (c, &sx) in xs.iter().enumerate().take(c1).skip(c0) {
+                let i = self.at(sx, sy);
+                if is_valid(i) {
+                    line[x0 + c] = src[i];
+                }
+            }
+        });
+        Ok(())
     }
 
     /// The source pixel `(x, y)`'s index in `values`.

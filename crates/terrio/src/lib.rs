@@ -303,6 +303,9 @@ pub use drivers::vector::ili2db::import_interlis_ili2db_bytes;
 pub use drivers::vector::interlis_gpkg::import_interlis_gpkg;
 #[cfg(feature = "sqlite")]
 pub use drivers::vector::interlis_gpkg::{ColumnType, InterlisImport, TextColumn, UnknownField, import_interlis_gpkg_bytes};
+#[cfg(feature = "hdf4")]
+#[cfg_attr(docsrs, doc(cfg(feature = "hdf4")))]
+pub mod hdf4;
 mod hugepage_alloc;
 pub use hugepage_alloc::HugePageAllocator;
 #[cfg(remote)]
@@ -550,6 +553,34 @@ pub mod __private {
     /// Returns the active scoped thread limit on the calling thread, if any.
     pub fn scoped_thread_limit() -> Option<usize> {
         crate::par::scoped_thread_limit()
+    }
+
+    /// Refuses an output that is not a local file, for a binding or command that writes a VRT file
+    /// itself or checks a VRT destination before opening its sources.
+    pub fn ensure_local_output(path: &str) -> crate::Result<()> {
+        crate::dataset::ensure_local_output(path)
+    }
+
+    /// Refuses a non-local destination when VRT output is selected by `format` (trimmed,
+    /// case-insensitive) or by a `.vrt` suffix on `path` (either whole or before `?` or `#`,
+    /// including a bare `.vrt` basename), so callers refuse remote destinations before opening
+    /// sources or cutlines without changing routing for literal local filenames such as `out.vrt?x`.
+    pub fn ensure_vrt_local_output(path: &str, format: Option<&str>) -> crate::Result<()> {
+        let has_vrt_suffix = |s: &str| {
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            trimmed.len() >= 4 && trimmed.as_bytes()[trimmed.len() - 4..].eq_ignore_ascii_case(b".vrt")
+        };
+        let is_vrt = match format {
+            Some(f) => crate::formats::RasterDriver::from_name(f) == Some(crate::formats::RasterDriver::VRT),
+            None => {
+                let base = path.split(['?', '#']).next().unwrap_or(path);
+                has_vrt_suffix(path) || has_vrt_suffix(base)
+            }
+        };
+        if is_vrt {
+            crate::dataset::ensure_local_output(path)?;
+        }
+        Ok(())
     }
 }
 

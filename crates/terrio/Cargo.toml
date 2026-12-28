@@ -36,10 +36,10 @@ spade = { workspace = true, optional = true }
 thiserror.workspace = true
 serde.workspace = true
 shlex.workspace = true
-# Keeps JSON object keys (properties, fields) in file order, and parses numbers exactly.
 # STAC validation. Its regular expressions have the look-aheads of the extensions' schemas.
 jsonschema = { version = "0.68", default-features = false, optional = true }
-serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip", "raw_value"] }
+# Parses numbers exactly. `json-order` keeps JSON object keys (properties, fields) in file order.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 zip.workspace = true
 tiff.workspace = true
 acadrust = { workspace = true, optional = true }
@@ -109,10 +109,14 @@ ndarray = { workspace = true, optional = true }
 # Disabled drivers stay in the API (`RasterDriver`, `VectorDriver`) and fail with "built without
 # the `...` feature".
 [features]
-default = ["cad", "geotiff", "parquet", "remote", "avif", "netcdf-hdf5", "hdf4", "osm", "lzma", "flatgeobuf", "jp2", "lerc", "jxl", "webp", "crs-fallback", "vector-ops", "pointcloud", "tiles", "zarr", "sqlite", "grib", "hecras", "hyperspectral", "xlsx", "stac-validate"]
+default = ["json-order", "cad", "geotiff", "parquet", "remote", "avif", "netcdf-hdf5", "hdf4", "osm", "lzma", "flatgeobuf", "jp2", "lerc", "jxl", "webp", "crs-fallback", "vector-ops", "pointcloud", "tiles", "zarr", "sqlite", "grib", "hecras", "hyperspectral", "xlsx", "stac-validate"]
 ## GeoTIFF and COG reading and writing. Always built (it is the core): the feature exists so that
 ## `features = ["geotiff"]` states what a build needs.
 geotiff = []
+## JSON object keys (GeoJSON properties, fields) in file order, sorted without it. Cargo turns
+## `serde_json/preserve_order` on for every crate of the build, so a program whose own JSON has
+## sorted keys leaves this out.
+json-order = ["serde_json/preserve_order"]
 ## DWG and ASCII/binary DXF reading and writing, through acadrust.
 cad = ["dep:acadrust"]
 ## GeoParquet, the `arrow` module and Arrow streams of vector layers.
@@ -398,6 +402,10 @@ name = "gdal_backend"
 path = "tests/gdal_backend.rs"
 
 [[test]]
+name = "geojson_key_order"
+path = "tests/geojson_key_order.rs"
+
+[[test]]
 name = "geostationary"
 path = "tests/geostationary.rs"
 
@@ -567,3 +575,7 @@ required-features = ["netcdf-hdf5"]
 name = "raster_clip_lazy"
 path = "tests/raster_clip_lazy.rs"
 required-features = ["remote", "vector-ops"]
+
+[[test]]
+name = "exact_integer_nodata"
+path = "tests/exact_integer_nodata.rs"

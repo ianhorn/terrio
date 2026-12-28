@@ -2,7 +2,7 @@
 
 ```toml
 [dependencies]
-terrio = "0.15"
+terrio = "0.16"
 ```
 
 The API reference, with an example on each entry point, is on [docs.rs](https://docs.rs/terrio);
@@ -852,7 +852,7 @@ features off and names the ones it uses, for a smaller dependency tree, faster b
 smaller WebAssembly module. A COG writer, say:
 
 ```toml
-terrio = { version = "0.15", default-features = false, features = ["geotiff"] }
+terrio = { version = "0.16", default-features = false, features = ["geotiff"] }
 ```
 
 The core, always built, is GeoTIFF and COG (deflate, LZW, PackBits, ZSTD and JPEG), the
@@ -865,10 +865,11 @@ features:
 | Feature | Default | What it adds |
 |---|---|---|
 | `geotiff` | on | GeoTIFF and COG: always built, the feature exists so that `features = ["geotiff"]` says what a build needs. |
+| `json-order` | on | JSON object keys (GeoJSON properties, fields) in file order; sorted without it. It turns on `serde_json/preserve_order`, which Cargo applies to every crate of your program: leave it out if your own JSON needs sorted keys. |
 | `parquet` | on | GeoParquet, the `arrow` module and Arrow streams of vector layers (arrow, parquet). |
 | `remote` | on | URLs, `s3://`, `gs://` and `az://` objects, range reads of remote COGs, COPC, PMTiles and Zarr, and datum grids from the PROJ CDN (native builds only). |
 | `netcdf-hdf5` | on | NetCDF, HDF5 and HDF-EOS reading, netCDF writing. |
-| `hdf4` | on | HDF4 and HDF-EOS2 reading (MODIS products), without dependencies. |
+| `hdf4` | on | HDF4 and HDF-EOS2 reading (MODIS products), without dependencies; `terrio::hdf4` opens these files only, for a smaller program. |
 | `sqlite` | on | GeoPackage (vector and raster tiles) and SQLite/SpatiaLite. |
 | `tiles` | on | MBTiles, PMTiles and MVT, raster and vector (the `tiles` module's archives; needs `sqlite`). |
 | `avif` | on | AVIF tiles of tile archives (needs `tiles`). |

@@ -279,8 +279,8 @@ request URL without what follows them, and that the errors of its copy and batch
 copy report's entries, name it as the rest of terrio does (`s3://bucket/dem.tif?<redacted>`).
 An error that quotes a service's reply (a refused write, copy, deletion or service request) shows
 the keys and URLs the request names up to their `?` or `#` wherever the reply repeats them, raw,
-XML-escaped, percent-decoded or percent-encoded, also where echoes overlap or run across the end of
-the quoted excerpt; each test answers with a reply that does:
+XML-escaped (with entities or character references), percent-decoded or percent-encoded, also where
+echoes overlap or run across the end of the quoted excerpt; each test answers with a reply that does:
 `cargo test -p terrio --lib -- quoted_replies refusals_quote`.
 A JPEG 2000 file and a GRIB2 file cut short, read lazily through `terrio.rio.open`,
 `terrio.open_raster(..., lazy=True)` and `terrio.info`, fail in their decoders, whose
@@ -293,6 +293,10 @@ cloud files in a directory that does not exist: each error names the output with
 query and fragment, and a local name, `?` included, as given.
 `test_write_errors_redact_output_credentials` writes through `terrio.rio.open` to remote outputs,
 with and without a driver, and checks the whole exception chain.
+`cargo test -p terrio --lib a_user_name_before` and
+`test_a_user_name_before_a_bucket_is_neither_named_nor_sent` read, list and copy to names with a
+`user:password@` before a bucket or container (`/vsis3/`, `/vsiaz/`, `/vsigs/` and their URL forms):
+each is refused without a request, and its error leaves that part out.
 `cargo test -p terrio --lib refused_locations_are_named` opens EPT datasets in a remote archive and
 in a byte range of a URL, which the EPT reader refuses, and checks that the refusal names them so.
 `cargo test -p terrio --lib locations_without` opens missing names that terrio reads as local
@@ -304,6 +308,13 @@ SRTM tile, Zarr store), or wrapped in a subdataset name (`NETCDF:"gcs://...":var
 opens are `open`, `open_raster` (eager and lazy), `open_vector` and `info::info_path` (on Unix,
 without the `gdal` feature). It checks that each error names the location without its userinfo,
 query and fragment, and that a local file name, `?` and `#` included, is shown as given.
+`cargo test -p terrio --lib staging_errors_name` (requires `netcdf-hdf5`, on by default) writes a
+netCDF snapshot, an incremental netCDF file, an XYZ file and dataset indexes (a GeoPackage when
+`sqlite` is enabled, and a shapefile, whose files are staged in a directory) under
+`ftp://user:FAKE-TOKEN@example.com/dir` and `ftp://example.com/dir` on Unix, which terrio reads as a
+missing local directory: each error keeps its kind and names the directory as
+`ftp://example.com/dir` without the staging path, while the error of a missing local directory still
+names the staging path.
 
 ## Configuration alias precedence
 
@@ -1994,14 +2005,17 @@ trips, 30 with nothing fetched ahead, and its limit is 15. It runs on Linux only
 to FlatGeobuf, Zarr to COG) in its process on inputs of 1,024 and 4,096 pixels on a side, and
 compares the peak heap of each with the table in `crates/terrio-cli/tests/data/memory_scaling.txt`.
 The peak counts every thread, with one worker thread and a 4 MiB block cache. A peak that moves by
-more than 5% and 0.5 MiB fails the test; a pull request that changes one writes the table again:
+more than 5% and 0.5 MiB fails the test; a pull request that changes one writes the table again.
+Two cases depend on how fast threads run against each other: Zarr to COG runs in a
+`with_thread_limit(1)`, where its peak is exact, and the large peak of `contour`, which reads strips
+ahead, may move by a strip (8 MiB).
 
 ```sh
 TERRIO_UPDATE_MEMORY_SCALING=1 cargo test -p terrio-cli --test memory_scaling
 ```
 
 The two sizes show how a command's memory grows: one that holds its input grows 16 times, one that
-works piece by piece would keep about the same peak. All six grow today, between 9 and 16 times
+works piece by piece would keep about the same peak. All grow today, between 6 and 16 times
 (`calc` stops growing once the input is larger than the few strips it holds at once).
 
 ## Peak memory of Python operations at two sizes
@@ -3412,6 +3426,32 @@ precision in full, cropped, overview, and nearest reads, plus nodata weights in
 an Average read. The real-data case uses a window of `landsat7.tif` and a UInt64
 derivative of its samples. Local reference validation uses GDAL 3.10.3 and 3.12.1.
 
+The `exact-integer-nodata` conformance suite (`scripts/compare_exact_integer_nodata_with_gdal.py`)
+checks exact 64-bit integer nodata round trips (`-9223372036854775806i64`,
+`18446744073709551614u64`, and `±(2^53 + 1)` beside `f64`-colliding valid
+neighbors) through `terrio convert` against GDAL 3.13.3 and independent raw
+metadata inspection (TIFF `GDAL_NODATA` tag `42113` ASCII; Zarr v2 `.zarray` and
+v3 `zarr.json` integer `fill_value`, plus GDAL `GetNoDataValueAsInt64` /
+`GetNoDataValueAsUInt64`, `ReadAsArray()`, and `GetMaskBand().ReadAsArray()`):
+
+- **GeoTIFF & COG:** All 5 signed/unsigned 64-bit cases compare against GDAL
+  3.13 and raw TIFF tag inspection.
+- **Zarr v2 & v3:** `Int64` cases and `UInt64 <= i64::MAX` (`2^53 + 1`) compare
+  against GDAL 3.13 and raw JSON `fill_value`. GDAL 3.13's Zarr driver
+  saturates `UInt64 > i64::MAX` (`18446744073709551614`) to `i64::MAX`
+  (`9223372036854775807`) on write and read (due to signed 64-bit JSON integer
+  handling), reporting all-valid masks; Terrio preserves the exact
+  `18446744073709551614` `fill_value` and mask per the Zarr v2/v3 `uint64`
+  specifications. Those 4 cases are reported as `not compared` against GDAL
+  (while raw Terrio-written JSON `fill_value` is still checked as exact) and
+  verified natively in Rust.
+- **netCDF:** All 5 signed/unsigned 64-bit cases (`GTiff -> netCDF` and
+  `netCDF -> GTiff`, 10 cases total) compare against GDAL 3.13 (`libgdal-netcdf`,
+  verified locally with GDAL 3.13.4) when the GDAL `netCDF` driver is available;
+  when absent, netCDF is reported as `not compared` and verified natively via
+  `cargo test -p terrio --test exact_integer_nodata` and
+  `cargo test -p terrio --lib drivers::netcdf`.
+
 The Node.js regression `native 64-bit TIFF nodata masks preserve exact integer tags`
 checks signed/unsigned BigInt pixels, native ASCII nodata tags, cropped masks and
 combined reads through the WebAssembly bindings. Its four synthetic TIFF fixtures
@@ -3471,6 +3511,10 @@ These default-size cases also compare equivalent CRSs and exact validity masks.
 The OPERA water-class cases compare Average and RMS at integer and fractional windows,
 with automatic overview selection and at full resolution. They require exact indices,
 palette entries, masks, nodata, type, CRS and geotransform.
+The `translate type` cases resample and change the data type in one step (`-r` with `-ot`), from
+real terrain moved around its nodata value and a Landsat band, with every resampling method, from
+an overview, at full resolution and upsampled. Their pixels are compared exactly: a valid pixel
+that becomes nodata as it is rounded or clamped is only one value away from the right one.
 The HTTP comparison records bytes and request counts for a 400 x 300 source window
 with `NONE` and `AUTO-1`, checking the actual pixels at the unchanged output size.
 `gdal_translate` reads its output in swaths of 128 rows (into a GeoTIFF of default layout), and in
@@ -5378,16 +5422,24 @@ record counts, fill, exact integers and byte-order normalization with
 `python -m pytest python/tests/test_netcdf_incremental.py python/tests/test_multidim.py`.
 `cargo test -p terrio --lib writers_refuse_remote_outputs` writes snapshots (`.nc`, `.zarr`), an
 incremental netCDF file, an XYZ file, a dataset index, tile directories (through `DirectorySink`
-and both `to_directory` functions, with options their plans refuse) and a partitioned dataset to
-`s3://`, `gs://`, `https://` and `/vsis3/` names, most with a signed query or a password, to
-members of archives and byte ranges (`out.zip!store.zarr`, `/vsizip/`, `/vsisubfile/`), and to
-`s3://` and `az://` names whose bucket or account is not valid, which `Location::parse` reads as
-local paths: each writer refuses them as outputs that are not local before creating anything,
-naming them without their credentials, and no `s3:`, `gs:`, `az:` or `https:` directory appears
-in the working directory. `write_raster` refuses such an `s3://` name too, a Zarr store at a `gs://`,
-`https://` or signed S3 name (those at S3 and Azure names are written, see below), a scheme terrio does
-not read (`ftp://`) still names a local path, and a local output named as an archive
-(`parts.zip`) is still written.
+and both `to_directory` functions, with options their plans refuse), a partitioned dataset, VRT
+files (through `warp_to_path`, `VrtDataset::write`, `VrtCopySpec::write` and `PansharpenVrt::write`)
+and an RPF table of contents to remote and virtual locations (`s3://`, `gs://`, `az://`, `https://`
+and `/vsis3/` names, most with a signed query or a password, archive members and byte ranges such as
+`out.zip!store.zarr`, `/vsizip/` and `/vsisubfile/`, and `s3://` and `az://` names whose bucket or
+account is not valid, which `Location::parse` reads as local paths): each writer refuses its
+non-local output before creating anything, naming it without its credentials, and no `s3:`, `gs:`,
+`az:` or `https:` directory appears in the working directory. `write_raster` refuses such an `s3://`
+name too, a Zarr store at a `gs://`, `https://` or signed S3 name (those at S3 and Azure names are
+written, see below), a scheme terrio does not read (`ftp://`) still names a local path, and local
+outputs named as an archive (`parts.zip`, `out.zip`) are still written. `rpftoc::create` refuses
+input directories named as locations too, before reading anything, and names them without their
+userinfo. `python -m pytest python/tests/test_vrt.py -k "named_as_a_location or remote_sources_and_cutlines"`
+writes `.vrt` files with `terrio.mosaic`, `terrio.warp`, `terrio.pansharpen`, `terrio.dem` and
+`terrio.rio.shutil.copy` to an `s3://` name and `http://` names with a password (including
+query-suffixed `.vrt` names and remote sources/cutlines), whose directories exist in the working
+directory, with the S3 endpoint at a loopback server: each is refused and named without the
+password, no file is written and the server receives no request.
 
 `cargo test -p terrio --lib zarr::destination` writes Zarr stores to an S3 service in memory, over the
 formats, codecs, shards, bands, georeferencing conventions and layouts, whole and by blocks: the

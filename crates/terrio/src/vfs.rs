@@ -99,6 +99,39 @@ pub(crate) fn valid_azure_account(account: &str) -> bool {
     (3..=24).contains(&account.len()) && account.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// `name` without the `/vsicurl/` prefixes that [`Location::parse`] drops.
+pub(crate) fn without_vsicurl(mut name: &str) -> &str {
+    while let Some(rest) = name.strip_prefix("/vsicurl/") {
+        name = rest;
+    }
+    name
+}
+
+/// Why a `gs://` or `az://` name (or its `/vsigs/` or `/vsiaz/` form) names no object: a
+/// `user:password@` before its bucket, container or account.
+pub(crate) fn invalid_store_location(name: &str) -> Option<String> {
+    let bare = without_vsicurl(name);
+    let (path, store, part) = if let Some(path) = bare.strip_prefix("gs://").or_else(|| bare.strip_prefix("/vsigs/")) {
+        (path, "Google Cloud Storage", "bucket")
+    } else {
+        (bare.strip_prefix("az://").or_else(|| bare.strip_prefix("/vsiaz/"))?, "Azure", "container or account")
+    };
+    use crate::vsi::listing::{names_a_container, names_a_store};
+    let valid = if store != "Azure" {
+        names_a_store(path)
+    } else if crate::config::get("AZURE_STORAGE_ACCOUNT").is_some() {
+        names_a_container(path)
+    } else {
+        // The account comes from the path, before the container.
+        names_a_store(path) && names_a_container(path.split_once('/').map_or("", |(_, rest)| rest))
+    };
+    if valid {
+        return None;
+    }
+    let name = crate::vsi::redact_diagnostic_location(name);
+    Some(format!("'{name}' is not a valid {store} location: the name of its {part} holds a colon, an at sign or a percent sign"))
+}
+
 /// Why a name that looks like an Azure location is not one, for names [`Location::parse`] leaves
 /// local because they would otherwise reach a host other than an Azure Blob Storage endpoint.
 fn invalid_azure_location(name: &str) -> Option<String> {
@@ -178,6 +211,18 @@ pub(crate) fn shown_path(path: &Path) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// How `path` is shown when it is written as a location (a URL, a `/vsi<name>/` prefix, or a
+/// subdataset name wrapping one), and `None` when it is an ordinary local path.
+#[cfg(fs)]
+pub(crate) fn shown_location_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if is_local_name(&text, MAX_SUBFILE_DEPTH) && !wraps_location(&text) {
+        None
+    } else {
+        Some(crate::vsi::redact_diagnostic_location(&text).into_owned())
+    }
+}
+
 /// Whether `name` is a subdataset name whose file is written as a location: `PREFIX:` parts of
 /// letters, digits and `_` (the first of two characters or more, unlike a drive letter), then,
 /// after an optional `"`, a non-local name (`NETCDF:"gcs://...":var`, `HDF5:"ftp://...":/path`,
@@ -237,7 +282,9 @@ fn invalid_subfile_location(name: &str) -> Option<String> {
 /// virtual path left as `Location::Local` by [`Location::parse`].
 pub(crate) fn check_local_not_invalid_vsi(path: &Path) -> Result<()> {
     let name = path.to_string_lossy();
-    if let Some(reason) = invalid_azure_location(&name).or_else(|| invalid_subfile_location(&name)) {
+    if let Some(reason) =
+        invalid_store_location(&name).or_else(|| invalid_azure_location(&name)).or_else(|| invalid_subfile_location(&name))
+    {
         return Err(Error::InvalidArgument(reason));
     }
     Ok(())
@@ -485,6 +532,8 @@ impl Location {
                 return Location::Local(PathBuf::from(input));
             }
             Location::S3 { bucket: bucket.to_string(), key: key.to_string() }
+        } else if invalid_store_location(input).is_some() {
+            Location::Local(PathBuf::from(input))
         } else if let Some(rest) = input.strip_prefix("gs://") {
             Location::Url(format!("https://storage.googleapis.com/{rest}"))
         } else if let Some(rest) = input.strip_prefix("az://") {
@@ -2091,7 +2140,8 @@ fn split_stac_source(rest: &str, options_have_equals: bool) -> (&str, Option<&st
     (rest, None, false)
 }
 
-fn url_scheme_end(rest: &str) -> Option<usize> {
+/// Where the address starts after the scheme of a URL, plain or in a `/vsi` name.
+pub(crate) fn url_scheme_end(rest: &str) -> Option<usize> {
     let mut offset = 0;
     loop {
         let tail = &rest[offset..];
@@ -2262,11 +2312,15 @@ pub fn absolutize_reader_path(path: &str) -> (String, bool) {
             return (path.to_owned(), !is_relative_local(store));
         }
     } else if let Some(rest) = path.get(..5).filter(|p| p.eq_ignore_ascii_case("GPKG:")).map(|_| &path[5..]) {
-        if let Some((file, table)) = rest.rsplit_once(':')
+        let parsed = if let Some(quoted) = rest.strip_prefix('"') { quoted.split_once("\":") } else { rest.rsplit_once(':') };
+        if let Some((file, table)) = parsed
             && !file.is_empty()
             && !table.is_empty()
         {
             if let Some(abs) = absolutize_local(file) {
+                if table.contains(':') {
+                    return if abs.contains('"') { (path.to_owned(), false) } else { (format!("{}\"{abs}\":{table}", &path[..5]), true) };
+                }
                 return (format!("{}{abs}:{table}", &path[..5]), true);
             }
             return (path.to_owned(), !is_relative_local(file));
@@ -2608,6 +2662,10 @@ mod tests {
                 "/vsisubfile/0_10,/vsicurl/https://example.com/a.tif?sig=FAKE",
                 "/vsisubfile/0_10,/vsicurl/https://example.com/a.tif?<redacted>",
             ),
+            ("/vsis3/user:FAKE@bucket/a.tif", "/vsis3/bucket/a.tif"),
+            ("/vsiaz_streaming/user:FAKE@container/a.tif", "/vsiaz_streaming/container/a.tif"),
+            ("NETCDF:\"/vsigs/user:FAKE@bucket/a.nc\":var", "NETCDF:\"/vsigs/bucket/a.nc\":var"),
+            ("data/vsis3/a@b/c.tif", "data/vsis3/a@b/c.tif"),
             ("/vsi?token=literal.tif", "/vsi?token=literal.tif"),
             ("/vsi/cut?token=literal.tif", "/vsi/cut?token=literal.tif"),
             ("/vsi-data/cut?token=literal.tif", "/vsi-data/cut?token=literal.tif"),

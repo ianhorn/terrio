@@ -474,6 +474,12 @@ pub(crate) trait Sample: Pixel {
     /// The mode kernel's value for empty windows (its type is unsigned for signed integers of 16
     /// bits and more, as `GDALResampleChunk_Mode` dispatches them).
     fn mode_nodata(nd: Option<f64>) -> Self;
+    /// Exact 64-bit integer nodata value when `Self` is `i64` or `u64` and `nd` fits.
+    fn exact_nodata(_nd: Option<i128>) -> Option<Self> {
+        None
+    }
+    /// Values of the type as [`RasterData`].
+    fn raster(values: Vec<Self>) -> RasterData;
     /// `IsSame` of the mode kernel.
     fn same(self, other: Self) -> bool {
         self == other
@@ -484,6 +490,9 @@ macro_rules! unsigned_sample {
     ($t:ty, $dt:ident, $max:expr) => {
         impl Sample for $t {
             const DT: DataType = DataType::$dt;
+            fn raster(values: Vec<Self>) -> RasterData {
+                RasterData::$dt(values)
+            }
             #[inline]
             fn from_work(v: f64, single: bool) -> Self {
                 if v.is_nan() {
@@ -506,6 +515,9 @@ macro_rules! unsigned_sample {
             fn mode_nodata(nd: Option<f64>) -> Self {
                 nd.filter(|n| Self::nodata_in_range(*n)).map_or(0, |n| n as $t)
             }
+            fn exact_nodata(nd: Option<i128>) -> Option<Self> {
+                (Self::DT == DataType::U64).then(|| nd.and_then(|v| <$t>::try_from(v).ok())).flatten()
+            }
         }
     };
 }
@@ -518,6 +530,9 @@ macro_rules! signed_sample {
     ($t:ty, $dt:ident, $ut:ty) => {
         impl Sample for $t {
             const DT: DataType = DataType::$dt;
+            fn raster(values: Vec<Self>) -> RasterData {
+                RasterData::$dt(values)
+            }
             #[inline]
             fn from_work(v: f64, single: bool) -> Self {
                 if v.is_nan() {
@@ -546,6 +561,9 @@ macro_rules! signed_sample {
                     _ => 0,
                 }
             }
+            fn exact_nodata(nd: Option<i128>) -> Option<Self> {
+                (Self::DT == DataType::I64).then(|| nd.and_then(|v| <$t>::try_from(v).ok())).flatten()
+            }
         }
     };
 }
@@ -555,6 +573,9 @@ signed_sample!(i64, I64, u64);
 
 impl Sample for i8 {
     const DT: DataType = DataType::I8;
+    fn raster(values: Vec<Self>) -> RasterData {
+        RasterData::I8(values)
+    }
     #[inline]
     fn from_work(v: f64, single: bool) -> Self {
         if v.is_nan() {
@@ -587,6 +608,9 @@ macro_rules! real_equal {
 
 impl Sample for f32 {
     const DT: DataType = DataType::F32;
+    fn raster(values: Vec<Self>) -> RasterData {
+        RasterData::F32(values)
+    }
     #[inline]
     fn from_work(v: f64, _single: bool) -> Self {
         v as f32
@@ -614,6 +638,9 @@ impl Sample for f32 {
 
 impl Sample for f64 {
     const DT: DataType = DataType::F64;
+    fn raster(values: Vec<Self>) -> RasterData {
+        RasterData::F64(values)
+    }
     #[inline]
     fn from_work(v: f64, _single: bool) -> Self {
         v
@@ -655,6 +682,9 @@ struct Args<'a> {
     /// The source's validity, 0 or 255 per pixel (`pabyChunkNodataMask`).
     mask: Option<&'a [u8]>,
     nodata: Option<f64>,
+    /// Exact 64-bit integer nodata for `Int64`/`UInt64` bands when invalid output pixels should
+    /// retain the exact integer sentinel rather than its `f64`-rounded projection.
+    integer_nodata: Option<i128>,
     /// The overview's data type (`eOvrDataType`).
     dt: DataType,
     /// The largest value of the overview's `NBITS`-bit samples, which cubic, cubic spline and
@@ -1068,6 +1098,12 @@ fn scale_h<T: ConvSrc>(v: f64, mul: f64, neg: bool, inputs: &[T]) -> f64 {
     v
 }
 
+/// The weights [`convolution`] keeps for each destination column or row, for kernels reaching
+/// `x_rad` and `y_rad` source pixels.
+fn convolution_taps(x_rad: f64, y_rad: f64) -> usize {
+    ((4.0 + 2.0 * x_rad.max(y_rad)) as usize).saturating_add(8)
+}
+
 /// `GDALResampleChunk_ConvolutionT`: the values of the destination block, in the work type.
 fn convolution<T: ConvSrc>(method: Method, a: &Args, chunk: &[T]) -> Vec<f64> {
     let radius = method.radius() as f64;
@@ -1089,7 +1125,7 @@ fn convolution<T: ConvSrc>(method: Method, a: &Args, chunk: &[T]) -> Vec<f64> {
     let nan = a.nan_aware && T::FLOAT && a.mask.is_some() && chunk.iter().any(|v| v.d().is_nan());
     let mut hf = vec![0.0f64; ny * dst_w];
     let mut hm = if a.mask.is_some() { vec![0u8; ny * dst_w] } else { Vec::new() };
-    let taps = (4.0 + 2.0 * x_rad.max(y_rad)) as usize + 8;
+    let taps = convolution_taps(x_rad, y_rad);
 
     // First pass: horizontal filter. The weights of each destination column are computed as
     // GDAL computes them, then applied row by row (GDAL loops over columns, then rows: each
@@ -1191,6 +1227,7 @@ fn convolution<T: ConvSrc>(method: Method, a: &Args, chunk: &[T]) -> Vec<f64> {
     // The SSE2 code of 8 columns (`GDALResampleConvolutionVertical_8cols`) for a work type of
     // `float`, unless the source is `float` and its sums are rescaled.
     let eight = T::SINGLE && (!rescale || T::SSE);
+    let invalid_fill = if a.integer_nodata.is_some() { f64::NAN } else { twork(nodata, T::SINGLE) };
     rows_in_pieces(&mut out, None, dst_w, a.pieces, vec![0.0f64; taps], move |w, i, row, _| {
         let yd = a.dy0 + i as i64;
         let c = (yd as f64 + 0.5) * a.ry + a.sdy;
@@ -1291,10 +1328,10 @@ fn convolution<T: ConvSrc>(method: Method, a: &Args, chunk: &[T]) -> Vec<f64> {
                     j += dst_w;
                 }
                 if neg && best.max(run) < n as i64 / 2 {
-                    *o = twork(nodata, T::SINGLE);
+                    *o = invalid_fill;
                     continue;
                 }
-                *o = if ws > 0.0 { replace.apply(twork(v / ws, T::SINGLE)) } else { twork(nodata, T::SINGLE) };
+                *o = if ws > 0.0 { replace.apply(twork(v / ws, T::SINGLE)) } else { invalid_fill };
             }
         }
     });
@@ -1307,6 +1344,10 @@ trait AvgSrc: Copy + Send + Sync + PartialEq {
     const INT: bool;
     const SINGLE: bool;
     fn d(self) -> f64;
+    /// The value of an integer type, small enough for four to be summed.
+    fn int(self) -> i32 {
+        self.d() as i32
+    }
     /// `static_cast<T>` of a `double`.
     fn cast(v: f64) -> Self;
 }
@@ -1316,6 +1357,9 @@ impl AvgSrc for u8 {
     const SINGLE: bool = true;
     fn d(self) -> f64 {
         self as f64
+    }
+    fn int(self) -> i32 {
+        self.into()
     }
     fn cast(v: f64) -> Self {
         v as u8
@@ -1327,6 +1371,9 @@ impl AvgSrc for u16 {
     const SINGLE: bool = true;
     fn d(self) -> f64 {
         self as f64
+    }
+    fn int(self) -> i32 {
+        self.into()
     }
     fn cast(v: f64) -> Self {
         v as u16
@@ -1427,7 +1474,7 @@ fn average_span(start: f64, end: f64, min: i64, max: i64) -> (i64, i64) {
 /// Each intersecting pixel contributes equally. Alpha zero and the declared nodata
 /// index exclude an entry from both the footprint and the RGB nearest-color search.
 /// As GDAL's `GDALResampleChunk_AverageOrRMS_T` palette branch does, mixed validity
-/// masks are ignored here; `read_t` separately skips wholly invalid RasterIO blocks.
+/// masks are ignored here; `read_blocks` separately skips wholly invalid RasterIO blocks.
 fn average_palette<T: AvgSrc>(rms: bool, a: &Args, chunk: &[T], palette: &[[u8; 4]]) -> Vec<f64> {
     let nodata = a.nodata.map(T::cast).map(AvgSrc::d);
     let excluded = nodata.filter(|_| a.nodata.is_some_and(|v| v >= 0.0)).map(|v| v as usize);
@@ -1493,8 +1540,9 @@ fn average_palette<T: AvgSrc>(rms: bool, a: &Args, chunk: &[T], palette: &[[u8; 
     out
 }
 
-/// `GDALResampleChunk_AverageOrRMS_T`: the values of the destination block, in the work type.
-fn average<T: AvgSrc>(rms: bool, a: &Args, chunk: &[T]) -> Vec<f64> {
+/// `GDALResampleChunk_AverageOrRMS_T`: the values of the destination block, in the work type. `each`
+/// gets them in order, up to `rows` rows at a time.
+fn average<T: AvgSrc>(rms: bool, a: &Args, chunk: &[T], rows: usize, each: &mut dyn FnMut(&[f64])) {
     let has_nd = a.nodata.is_some();
     let nd = a.nodata.unwrap_or(0.0);
     let nd_t = T::cast(if has_nd { nd } else { 0.0 });
@@ -1526,170 +1574,178 @@ fn average<T: AvgSrc>(rms: bool, a: &Args, chunk: &[T]) -> Vec<f64> {
         xs.push(((s0 - a.cx0) as usize, (s1 - a.cx0) as usize, lw, rw, full));
     }
     let sq = |v: f64| v * v;
-    let mut out = vec![0.0f64; dst_h * dst_w];
-    rows_in_pieces(&mut out, None, dst_w, a.pieces, (), move |_, i, row, _| {
-        let yd = a.dy0 + i as i64;
-        let f0 = a.sdy + yd as f64 * a.ry;
-        let f1 = a.sdy + (yd + 1) as f64 * a.ry;
-        let (s0, s1) = average_span(f0, f1, a.cy0, bottom);
-        if two && s1 == s0 + 2 && a.mask.is_none() {
-            // A factor of 2 with regular spacing and no nodata: GDAL's optimized cases. The two
-            // source rows are sliced to the row's columns first, so that each index is checked
-            // against its row's slice.
-            let base = (s0 - a.cy0) as usize * xn + xs[0].0;
-            let n = 2 * row.len();
-            let (upper, lower) = (&chunk[base..base + n], &chunk[base + xn..base + xn + n]);
-            let px = |i: usize| -> [T; 4] { [upper[2 * i], upper[2 * i + 1], lower[2 * i], lower[2 * i + 1]] };
-            for (i, o) in row.iter_mut().enumerate() {
-                let v = px(i);
-                *o = if T::INT {
-                    if rms {
+    // Each run of rows is written over the one before.
+    let (xs, rows) = (xs.as_slice(), rows.clamp(1, dst_h.max(1)));
+    let mut out = vec![0.0f64; rows * dst_w];
+    for first in (0..dst_h).step_by(rows) {
+        let run = &mut out[..rows.min(dst_h - first) * dst_w];
+        rows_in_pieces(run, None, dst_w, a.pieces, (), move |_, i, row, _| {
+            let yd = a.dy0 + (first + i) as i64;
+            let f0 = a.sdy + yd as f64 * a.ry;
+            let f1 = a.sdy + (yd + 1) as f64 * a.ry;
+            let (s0, s1) = average_span(f0, f1, a.cy0, bottom);
+            if two && s1 == s0 + 2 && a.mask.is_none() {
+                // A factor of 2 with regular spacing and no nodata: GDAL's optimized cases. The two
+                // source rows are sliced to the row's columns first, so that each index is checked
+                // against its row's slice.
+                let base = (s0 - a.cy0) as usize * xn + xs[0].0;
+                let n = 2 * row.len();
+                let (upper, lower) = (&chunk[base..base + n], &chunk[base + xn..base + xn + n]);
+                if T::INT && !rms {
+                    // Summed as integers, which the compiler does several at once.
+                    for ((o, u), l) in row.iter_mut().zip(upper.as_chunks::<2>().0).zip(lower.as_chunks::<2>().0) {
+                        let sum = u[0].int() + u[1].int() + l[0].int() + l[1].int();
+                        *o = f64::from((sum + 2) / 4);
+                    }
+                    return;
+                }
+                let px = |i: usize| -> [T; 4] { [upper[2 * i], upper[2 * i + 1], lower[2 * i], lower[2 * i + 1]] };
+                for (i, o) in row.iter_mut().enumerate() {
+                    let v = px(i);
+                    *o = if T::INT {
                         let s = sq(v[0].d()) + sq(v[1].d()) + sq(v[2].d()) + sq(v[3].d());
                         if std::mem::size_of::<T>() == 1 { integer_rms4_u8(s as i64) } else { integer_rms4_u16(s) }
-                    } else {
-                        let s = v[0].d() + v[1].d() + v[2].d() + v[3].d();
-                        ((s as u64 + 2) / 4) as f64
-                    }
-                } else if T::SINGLE {
-                    let f = v.map(|x| x.d() as f32);
-                    if rms {
-                        rms4_f32(f) as f64
-                    } else if i < dst_w / 4 * 4 {
-                        // AverageFloatSSE2: four at a time.
-                        ((0.25f32 * f[0] + 0.25f32 * f[2]) + (0.25f32 * f[1] + 0.25f32 * f[3])) as f64
-                    } else {
-                        (0.25f32 * f[0] + 0.25f32 * f[1] + 0.25f32 * f[2] + 0.25f32 * f[3]) as f64
-                    }
-                } else {
-                    let f = v.map(|x| x.d());
-                    if rms {
-                        rms4_f64(f)
-                    } else if i < dst_w / 2 * 2 {
-                        // AverageDoubleSSE2: two at a time.
-                        (0.25 * f[0] + 0.25 * f[2]) + (0.25 * f[1] + 0.25 * f[3])
-                    } else {
-                        0.25 * f[0] + 0.25 * f[1] + 0.25 * f[2] + 0.25 * f[3]
-                    }
-                };
-            }
-            return;
-        }
-        let bottom_w = if s0 + 1 == s1 { 1.0 } else { 1.0 - (f0 - s0 as f64) };
-        let top_w = 1.0 - (s1 as f64 - f1);
-        let (y0, y1) = ((s0 - a.cy0) as usize, (s1 - a.cy0) as usize);
-        let mut full_col = bottom_w;
-        if y0 + 1 < y1 {
-            full_col += (y1 - y0 - 2) as f64;
-            full_col += top_w;
-        }
-        for (i, o) in row.iter_mut().enumerate() {
-            let (l, r, lw, rw, full) = xs[i];
-            let (total, total_w, mul) = match a.mask {
-                None => {
-                    let (mul, inv) = if T::INT {
-                        (1.0, 1.0)
-                    } else if rms {
-                        let mut m = 0.0f64;
-                        for yy in y0..y1 {
-                            for v in &chunk[yy * xn + l..yy * xn + r] {
-                                let x = if T::SINGLE { (v.d() as f32).abs() as f64 } else { v.d().abs() };
-                                m = m.max(x);
-                            }
+                    } else if T::SINGLE {
+                        let f = v.map(|x| x.d() as f32);
+                        if rms {
+                            rms4_f32(f) as f64
+                        } else if i < dst_w / 4 * 4 {
+                            // AverageFloatSSE2: four at a time.
+                            ((0.25f32 * f[0] + 0.25f32 * f[2]) + (0.25f32 * f[1] + 0.25f32 * f[3])) as f64
+                        } else {
+                            (0.25f32 * f[0] + 0.25f32 * f[1] + 0.25f32 * f[2] + 0.25f32 * f[3]) as f64
                         }
-                        (m, if m > 0.0 && m.is_finite() { 1.0 / m } else { 1.0 })
                     } else {
-                        let m = ((y1 - y0) * (r - l)) as f64;
-                        (m, 1.0 / m)
+                        let f = v.map(|x| x.d());
+                        if rms {
+                            rms4_f64(f)
+                        } else if i < dst_w / 2 * 2 {
+                            // AverageDoubleSSE2: two at a time.
+                            (0.25 * f[0] + 0.25 * f[2]) + (0.25 * f[1] + 0.25 * f[3])
+                        } else {
+                            0.25 * f[0] + 0.25 * f[1] + 0.25 * f[2] + 0.25 * f[3]
+                        }
                     };
-                    let term = |v: T| if rms { sq(v.d() * inv) } else { v.d() * inv };
-                    let mut total = 0.0;
-                    let mut counter = (y1 - y0) as i64 - 1;
-                    let mut wy = bottom_w;
-                    let mut yy = y0;
-                    loop {
-                        let p = &chunk[yy * xn..];
-                        let mut line = term(p[l]) * lw;
-                        if l + 1 < r {
-                            for v in &p[l + 1..r - 1] {
-                                line += term(*v);
-                            }
-                            line += term(p[r - 1]) * rw;
-                        }
-                        total += line * wy;
-                        counter -= 1;
-                        if counter < 0 {
-                            break;
-                        }
-                        yy += 1;
-                        wy = if counter == 0 { top_w } else { 1.0 };
-                    }
-                    (total, full * full_col, mul)
                 }
-                Some(mask) => {
-                    let mut count = 0usize;
-                    let (mut total, mut total_w) = (0.0, 0.0);
-                    let term = |v: T| if rms { sq(v.d()) } else { v.d() };
-                    for yy in y0..y1 {
-                        let p = &chunk[yy * xn..];
-                        let m = &mask[yy * xn..];
-                        let (mut line, mut line_w) = (0.0, 0.0);
-                        if m[l] != 0 {
-                            count += 1;
-                            line_w = lw;
-                            line = term(p[l]) * lw;
-                        }
-                        if l + 1 < r {
-                            for ix in l + 1..r - 1 {
-                                if m[ix] != 0 {
-                                    count += 1;
-                                    line_w += 1.0;
-                                    line += term(p[ix]);
+                return;
+            }
+            let bottom_w = if s0 + 1 == s1 { 1.0 } else { 1.0 - (f0 - s0 as f64) };
+            let top_w = 1.0 - (s1 as f64 - f1);
+            let (y0, y1) = ((s0 - a.cy0) as usize, (s1 - a.cy0) as usize);
+            let mut full_col = bottom_w;
+            if y0 + 1 < y1 {
+                full_col += (y1 - y0 - 2) as f64;
+                full_col += top_w;
+            }
+            for (i, o) in row.iter_mut().enumerate() {
+                let (l, r, lw, rw, full) = xs[i];
+                let (total, total_w, mul) = match a.mask {
+                    None => {
+                        let (mul, inv) = if T::INT {
+                            (1.0, 1.0)
+                        } else if rms {
+                            let mut m = 0.0f64;
+                            for yy in y0..y1 {
+                                for v in &chunk[yy * xn + l..yy * xn + r] {
+                                    let x = if T::SINGLE { (v.d() as f32).abs() as f64 } else { v.d().abs() };
+                                    m = m.max(x);
                                 }
                             }
-                            if m[r - 1] != 0 {
-                                count += 1;
-                                line_w += rw;
+                            (m, if m > 0.0 && m.is_finite() { 1.0 / m } else { 1.0 })
+                        } else {
+                            let m = ((y1 - y0) * (r - l)) as f64;
+                            (m, 1.0 / m)
+                        };
+                        let term = |v: T| if rms { sq(v.d() * inv) } else { v.d() * inv };
+                        let mut total = 0.0;
+                        let mut counter = (y1 - y0) as i64 - 1;
+                        let mut wy = bottom_w;
+                        let mut yy = y0;
+                        loop {
+                            let p = &chunk[yy * xn..];
+                            let mut line = term(p[l]) * lw;
+                            if l + 1 < r {
+                                for v in &p[l + 1..r - 1] {
+                                    line += term(*v);
+                                }
                                 line += term(p[r - 1]) * rw;
                             }
+                            total += line * wy;
+                            counter -= 1;
+                            if counter < 0 {
+                                break;
+                            }
+                            yy += 1;
+                            wy = if counter == 0 { top_w } else { 1.0 };
                         }
-                        let wy = if yy == y0 {
-                            bottom_w
-                        } else if yy + 1 == y1 {
-                            top_w
-                        } else {
-                            1.0
-                        };
-                        total += line * wy;
-                        total_w += line_w * wy;
+                        (total, full * full_col, mul)
                     }
-                    if count == 0 {
-                        *o = nd_t.d();
-                        continue;
+                    Some(mask) => {
+                        let mut count = 0usize;
+                        let (mut total, mut total_w) = (0.0, 0.0);
+                        let term = |v: T| if rms { sq(v.d()) } else { v.d() };
+                        for yy in y0..y1 {
+                            let p = &chunk[yy * xn..];
+                            let m = &mask[yy * xn..];
+                            let (mut line, mut line_w) = (0.0, 0.0);
+                            if m[l] != 0 {
+                                count += 1;
+                                line_w = lw;
+                                line = term(p[l]) * lw;
+                            }
+                            if l + 1 < r {
+                                for ix in l + 1..r - 1 {
+                                    if m[ix] != 0 {
+                                        count += 1;
+                                        line_w += 1.0;
+                                        line += term(p[ix]);
+                                    }
+                                }
+                                if m[r - 1] != 0 {
+                                    count += 1;
+                                    line_w += rw;
+                                    line += term(p[r - 1]) * rw;
+                                }
+                            }
+                            let wy = if yy == y0 {
+                                bottom_w
+                            } else if yy + 1 == y1 {
+                                top_w
+                            } else {
+                                1.0
+                            };
+                            total += line * wy;
+                            total_w += line_w * wy;
+                        }
+                        if count == 0 {
+                            *o = if a.integer_nodata.is_some() { f64::NAN } else { nd_t.d() };
+                            continue;
+                        }
+                        (total, total_w, 1.0)
                     }
-                    (total, total_w, 1.0)
-                }
-            };
-            let v = if T::INT {
-                if rms {
-                    T::cast(integer_rms(total, total_w, if std::mem::size_of::<T>() == 1 { 255.0 } else { 65535.0 }))
+                };
+                let v = if T::INT {
+                    if rms {
+                        T::cast(integer_rms(total, total_w, if std::mem::size_of::<T>() == 1 { 255.0 } else { 65535.0 }))
+                    } else {
+                        T::cast(total / total_w + 0.5)
+                    }
+                } else if rms {
+                    T::cast(mul * (total / total_w).sqrt())
                 } else {
-                    T::cast(total / total_w + 0.5)
-                }
-            } else if rms {
-                T::cast(mul * (total / total_w).sqrt())
-            } else {
-                T::cast(mul * (total / total_w))
-            };
-            *o = if has_nd && v == nd_t { rep_t.d() } else { v.d() };
-        }
-    });
-    out
+                    T::cast(mul * (total / total_w))
+                };
+                *o = if has_nd && v == nd_t { rep_t.d() } else { v.d() };
+            }
+        });
+        each(run);
+    }
 }
 
 /// `GDALResampleChunk_ModeT`.
 fn mode<T: Sample>(a: &Args, chunk: &[T]) -> Vec<T> {
     let has_nd = a.nodata.is_some();
-    let nd_t = T::mode_nodata(a.nodata);
+    let nd_t = T::exact_nodata(a.integer_nodata).unwrap_or_else(|| T::mode_nodata(a.nodata));
     let xn = a.cxn as usize;
     let (right, bottom) = (a.cx0 + a.cxn, a.cy0 + a.cyn);
     let window = |d: i64, ratio: f64, delta: f64, c0: i64, end: i64| {
@@ -1828,7 +1884,7 @@ fn gauss(a: &Args, chunk: &[f64]) -> Vec<f64> {
                     }
                 }
             }
-            *o = if count == 0 { nodata } else { total / count as f64 };
+            *o = if count == 0 { if a.integer_nodata.is_some() { f64::NAN } else { nodata } } else { total / count as f64 };
         }
     });
     out
@@ -1848,48 +1904,76 @@ fn near<T: Copy + Default + Send + Sync>(a: &Args, chunk: &[T]) -> Vec<T> {
     out
 }
 
-/// The source window in the work type: the window itself when it is of that type. A `&Vec`, not a
-/// slice: `Any` downcasts only sized types.
-#[allow(clippy::ptr_arg)]
-fn as_work<T: Sample, W: Copy + 'static>(win: &Vec<T>, f: impl Fn(&T) -> W) -> std::borrow::Cow<'_, [W]> {
-    match (win as &dyn std::any::Any).downcast_ref::<Vec<W>>() {
-        Some(v) => std::borrow::Cow::Borrowed(v.as_slice()),
-        None => std::borrow::Cow::Owned(win.iter().map(f).collect()),
+/// The source window in the work type: the window itself when it is of that type.
+fn as_work<T: Sample, W: bytemuck::Pod>(win: &[T], f: impl Fn(&T) -> W) -> std::borrow::Cow<'_, [W]> {
+    if std::any::TypeId::of::<T>() == std::any::TypeId::of::<W>() {
+        std::borrow::Cow::Borrowed(bytemuck::cast_slice(win))
+    } else {
+        std::borrow::Cow::Owned(win.iter().map(f).collect())
+    }
+}
+
+/// What the kernels that compute in a work type ([`work`], not nearest neighbour nor mode) make of
+/// one destination block of one band, before its conversion to the destination's type: the values,
+/// and whether the work type is single precision for that conversion ([`Sample::from_work`]).
+///
+/// `each` gets the values, in order: averages up to `rows` rows at a time (those of a palette's colors
+/// excepted), the others all at once.
+fn work_values<T: Sample>(
+    method: Method,
+    wt: Work,
+    a: &Args,
+    win: &[T],
+    palette: &[[u8; 4]],
+    rows: usize,
+    mut each: impl FnMut(&[f64], bool),
+) {
+    fn run<W: ConvSrc + AvgSrc>(m: Method, a: &Args, w: &[W], palette: &[[u8; 4]], rows: usize, each: &mut dyn FnMut(&[f64])) {
+        let rms = m == Method::Rms;
+        if !matches!(m, Method::Average | Method::Rms) {
+            let mut vals = convolution(m, a, w);
+            // Kernels that overshoot (bilinear does not) are kept within the samples' bits.
+            if let Some(max) = a.max
+                && matches!(m, Method::Cubic | Method::CubicSpline | Method::Lanczos)
+            {
+                vals.iter_mut().filter(|v| **v > max).for_each(|v| *v = max);
+            }
+            each(&vals);
+        } else if palette.is_empty() {
+            average(rms, a, w, rows, each);
+        } else {
+            each(&average_palette(rms, a, w, palette));
+        }
+    }
+    if method == Method::Gauss {
+        // A `double` buffer, converted to the overview's type by `GDALCopyWords`.
+        return each(&gauss(a, &as_work(win, |v| v.to_f64())), false);
+    }
+    let mut each = |vals: &[f64]| each(vals, wt != Work::F64);
+    match wt {
+        Work::U8 => run(method, a, &as_work(win, |v| v.to_f64() as u8), palette, rows, &mut each),
+        Work::U16 => run(method, a, &as_work(win, |v| v.to_f64() as u16), palette, rows, &mut each),
+        Work::F32 => run(method, a, &as_work(win, |v| v.to_f64() as f32), palette, rows, &mut each),
+        Work::F64 => run(method, a, &as_work(win, |v| v.to_f64()), palette, rows, &mut each),
     }
 }
 
 /// Resamples one destination block of one band from its source window (`win`, in the source
 /// type), as the job of `GDALRegenerateOverviewsMultiBand` does.
-fn resample_block<T: Sample>(method: Method, a: &Args, win: &Vec<T>, palette: &[[u8; 4]]) -> Vec<T> {
-    fn run<W: ConvSrc + AvgSrc>(m: Method, a: &Args, w: &[W], palette: &[[u8; 4]]) -> Vec<f64> {
-        match m {
-            Method::Average | Method::Rms if !palette.is_empty() => average_palette(m == Method::Rms, a, w, palette),
-            Method::Average => average(false, a, w),
-            Method::Rms => average(true, a, w),
-            _ => convolution(m, a, w),
-        }
-    }
+fn resample_block<T: Sample>(method: Method, a: &Args, win: &[T], palette: &[[u8; 4]]) -> Vec<T> {
     let Some(wt) = work(method, T::DT) else {
         return if method == Method::Mode { mode(a, win) } else { near(a, win) };
     };
-    if method == Method::Gauss {
-        // A `double` buffer, converted to the overview's type by `GDALCopyWords`.
-        return gauss(a, &as_work(win, |v| v.to_f64())).into_iter().map(|v| T::from_work(v, false)).collect();
-    }
-    let mut vals = match wt {
-        Work::U8 => run(method, a, &as_work(win, |v| v.to_f64() as u8), palette),
-        Work::U16 => run(method, a, &as_work(win, |v| v.to_f64() as u16), palette),
-        Work::F32 => run(method, a, &as_work(win, |v| v.to_f64() as f32), palette),
-        Work::F64 => run(method, a, &as_work(win, |v| v.to_f64()), palette),
-    };
-    // Kernels that overshoot (bilinear does not) are kept within the samples' bits.
-    if let Some(max) = a.max
-        && matches!(method, Method::Cubic | Method::CubicSpline | Method::Lanczos)
-    {
-        vals.iter_mut().filter(|v| **v > max).for_each(|v| *v = max);
-    }
-    let single = wt != Work::F64;
-    vals.into_iter().map(|v| T::from_work(v, single)).collect()
+    let mut out = Vec::new();
+    work_values(method, wt, a, win, palette, usize::MAX, |vals, single| {
+        // The kernels leave NaN where the exact nodata value goes. Without one, the loop has no such test,
+        // which would keep it from converting several values at once.
+        match T::exact_nodata(a.integer_nodata) {
+            Some(exact) => out.extend(vals.iter().map(|&v| if v.is_nan() { exact } else { T::from_work(v, single) })),
+            None => out.extend(vals.iter().map(|&v| T::from_work(v, single))),
+        }
+    });
+    out
 }
 
 /// What `GDALRegenerateOverviewsMultiBand` weights each band of a level by when it resamples
@@ -2076,6 +2160,7 @@ fn block_row_t<T: Sample>(
             dy1: (ys.dst0 + ys.dst_n) as i64,
             mask: mask.as_deref(),
             nodata,
+            integer_nodata: None,
             dt: T::DT,
             max: None,
             nan_aware: plan.nan_aware,
@@ -2162,11 +2247,12 @@ pub(crate) struct ResampledRead {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BandResampling<'a> {
     pub(crate) nodata: Option<f64>,
+    pub(crate) integer_nodata: Option<i128>,
     pub(crate) palette: &'a [[u8; 4]],
 }
 
 /// One block of a resampled read: its buffer pixels and the source window read for it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct ReadBlock {
     dx0: usize,
     dxn: usize,
@@ -2274,6 +2360,30 @@ impl ResampledRead {
         (x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize)
     }
 
+    /// About the most bytes the kernels hold for the buffer's rows `rows` beside their source and
+    /// output, samples taking `size` bytes: for each block resampled at once, its source window, mask
+    /// and work-type copy (or, for mode, the values counted), and a convolution's horizontal pass with
+    /// the weights and source span of each column. With them, where the rows of the blocks of `bands`
+    /// bands go in the output ([`split_rows`]).
+    pub(crate) fn scratch_bytes(&self, rows: &std::ops::Range<usize>, size: usize, bands: usize) -> usize {
+        let g = self.geometry();
+        let blocks: Vec<&ReadBlock> = g.blocks.iter().filter(|b| rows.contains(&b.dy0)).collect();
+        let radius = self.method.radius() as f64;
+        let taps = convolution_taps(radius * g.rx.max(1.0), radius * g.ry.max(1.0));
+        let largest = blocks.iter().map(|b| {
+            let source = (b.qxn.max(0) as usize).saturating_mul(b.qyn.max(0) as usize);
+            let columns = if radius > 0.0 {
+                b.dxn.saturating_mul((b.qyn.max(0) as usize).saturating_mul(9).saturating_add(taps.saturating_mul(8) + 16))
+            } else {
+                0
+            };
+            source.saturating_mul(size + 1 + size.max(4) + 4).saturating_add(columns)
+        });
+        let slices: usize = blocks.iter().map(|b| if b.dxn == self.buf.0 { 1 } else { b.dyn_ }).sum();
+        let places = slices.saturating_mul(bands).saturating_mul(std::mem::size_of::<&mut [u8]>());
+        largest.max().unwrap_or(0).saturating_mul(blocks.len().min(crate::par::threads())).saturating_add(places)
+    }
+
     /// The rows of the buffer in the blocks the read resamples them in, top to bottom, each with
     /// the source rows its blocks read: `(rows, (y, height))`, `y` in the level's pixels.
     pub(crate) fn row_blocks(&self) -> Vec<(std::ops::Range<usize>, (usize, usize))> {
@@ -2296,7 +2406,7 @@ impl ResampledRead {
         src: &RasterData,
         region: (usize, usize, usize, usize),
         bands: usize,
-        masks: &[Option<Vec<u8>>],
+        masks: &[Mask],
         inputs: BandResampling<'_>,
         rows: std::ops::Range<usize>,
         cancel: Option<&crate::cancel::Cancellation>,
@@ -2305,63 +2415,95 @@ impl ResampledRead {
         if let Some(c) = cancel {
             c.check()?;
         }
-        macro_rules! try_read {
-            ($($variant:ident),*) => {
-                match src {
-                    $(RasterData::$variant(v) => Ok(RasterData::$variant(self.read_t(v, region, bands, masks, inputs, rows.clone(), cancel)?)),)*
-                }
-            };
-        }
-        try_read!(U8, I8, U16, I16, U32, I32, U64, I64, F32, F64)
+        let len = self.buf.0 * rows.len();
+        let mut out = RasterData::new_filled(src.data_type(), bands * len, 0.0);
+        self.read_rows_into(src, region, 0..bands, masks, inputs, rows, &mut out, (0, len), cancel)?;
+        Ok(out)
     }
 
+    /// Bands `bands` (from 0) of a source `region` of several, resampled as
+    /// [`Self::read_rows_cancellable`] does into the buffer `out`, of the source's type or another: the
+    /// rows `rows` of the first band from the value `at`, and each band `stride` values after the one
+    /// before. `masks` holds the masks of `bands`. As in GDAL 3.13 (`bOperateInBufType`), the kernels work
+    /// in the type the *source* sets and their results go to the buffer without passing through the
+    /// source's type; the nodata value they keep off is that value in the *buffer's* type, so that a
+    /// valid result does not become nodata as it is rounded or clamped to it. Mode computes no value: it
+    /// picks one of the source's, converted.
     #[allow(clippy::too_many_arguments)]
-    fn read_t<T: Sample>(
+    pub(crate) fn read_rows_into(
+        &self,
+        src: &RasterData,
+        region: (usize, usize, usize, usize),
+        bands: std::ops::Range<usize>,
+        masks: &[Mask],
+        inputs: BandResampling<'_>,
+        rows: std::ops::Range<usize>,
+        out: &mut RasterData,
+        (at, stride): (usize, usize),
+        cancel: Option<&crate::cancel::Cancellation>,
+    ) -> crate::Result<()> {
+        let n = region.2 * region.3;
+        let blocks: Vec<ReadBlock> = self.geometry().blocks.into_iter().filter(|k| rows.contains(&k.dy0)).collect();
+        let (buffer, count) = (out.data_type(), bands.len());
+        let places = BlockRows::split(out, at, &blocks, count, self.buf.0, rows.start, stride);
+        let jobs = (0..count).flat_map(|b| blocks.iter().map(move |k| (b, *k))).zip(places).collect();
+        crate::pixel::with_data!(src, v => {
+            self.read_blocks(&v[bands.start * n..bands.end * n], region, masks, inputs, jobs, buffer, cancel)
+        })
+    }
+
+    /// Resamples the blocks of a read ([`Self::read_rows_into`]), each with the band it reads, into their
+    /// rows of a buffer of type `buffer`.
+    #[allow(clippy::too_many_arguments)]
+    fn read_blocks<T: Sample>(
         &self,
         src: &[T],
         region: (usize, usize, usize, usize),
-        bands: usize,
-        masks: &[Option<Vec<u8>>],
+        masks: &[Mask],
         inputs: BandResampling<'_>,
-        rows: std::ops::Range<usize>,
+        jobs: Vec<((usize, ReadBlock), BlockRows<'_>)>,
+        buffer: DataType,
         cancel: Option<&crate::cancel::Cancellation>,
-    ) -> crate::Result<Vec<T>> {
+    ) -> crate::Result<()> {
+        /// About how many averages are computed before they are stored: 8192, or at least 16 rows
+        /// when blocks are wider than 512 values.
+        const RUN: usize = 8192;
         let g = self.geometry();
         let (bw, bh) = self.buf;
         let (rx0, ry0, rw, rh) = region;
         let nodata = if self.dataset { None } else { inputs.nodata };
-        // A fully masked block: the nodata value (0 without), as `GDALCopyWords` converts it.
-        let fill = if self.dataset { T::default() } else { T::from_work(nodata.unwrap_or(0.0), false) };
-        let blocks: Vec<ReadBlock> = g.blocks.iter().filter(|k| rows.contains(&k.dy0)).copied().collect();
-        let jobs: Vec<(usize, ReadBlock)> = (0..bands).flat_map(|b| blocks.iter().map(move |k| (b, *k))).collect();
-        let parts = crate::par::map_range(jobs.len(), |j| {
+        let integer_nodata = if self.dataset { None } else { T::exact_nodata(inputs.integer_nodata).and(inputs.integer_nodata) };
+        let retyped = T::DT != buffer;
+        // The nodata value (0 without), and the exact one of 64-bit integers.
+        let (missing, exact) = (nodata.unwrap_or(0.0), if self.dataset { None } else { inputs.integer_nodata });
+        let exact = exact.filter(|_| matches!(T::DT, DataType::I64 | DataType::U64));
+        crate::par::for_each_owned(jobs, |_, ((b, k), mut out)| {
             if cancel.is_some_and(crate::cancel::Cancellation::is_cancelled) {
-                return Vec::new();
+                return;
             }
-            let (b, k) = jobs[j];
             let band = &src[b * rw * rh..(b + 1) * rw * rh];
             let (qx0, qxn, qy0, qyn) = (k.qx0 as usize - rx0, k.qxn as usize, k.qy0 as usize - ry0, k.qyn as usize);
-            let mut win: Vec<T> = Vec::with_capacity(qxn * qyn);
-            for r in qy0..qy0 + qyn {
-                win.extend_from_slice(&band[r * rw + qx0..r * rw + qx0 + qxn]);
-            }
-            let mut mask: Option<Vec<u8>> = masks.get(b).and_then(|m| m.as_ref()).map(|m| {
-                let mut out = Vec::with_capacity(qxn * qyn);
+            // The rows of a window as wide as the region follow each other: no copy.
+            let win = if qxn == rw {
+                std::borrow::Cow::Borrowed(&band[qy0 * rw..(qy0 + qyn) * rw])
+            } else {
+                let mut win: Vec<T> = Vec::with_capacity(qxn * qyn);
                 for r in qy0..qy0 + qyn {
-                    out.extend_from_slice(&m[r * rw + qx0..r * rw + qx0 + qxn]);
+                    win.extend_from_slice(&band[r * rw + qx0..r * rw + qx0 + qxn]);
                 }
-                out
-            });
+                std::borrow::Cow::Owned(win)
+            };
             // GDAL skips fully masked blocks, and resamples fully valid ones without the mask.
-            if let Some(m) = &mask
-                && let Some(first) = m.first()
-                && m.iter().all(|v| v == first)
-            {
-                if *first == 0 {
-                    return vec![fill; k.dxn * k.dyn_];
+            let mask = match masks.get(b).unwrap_or(&Mask::All).block(&win, (qx0, qy0, qxn, qyn), rw) {
+                BlockMask::Valid => None,
+                // Mode, which picks a value of the source, has the source's nodata value.
+                BlockMask::Masked if retyped && work(self.method, T::DT).is_none() => {
+                    let fill: T = stored_nodata(missing, exact);
+                    return out.convert(&T::raster(vec![fill; k.dxn * k.dyn_]));
                 }
-                mask = None;
-            }
+                BlockMask::Masked => return out.fill(missing, exact),
+                BlockMask::Mixed(m) => Some(m),
+            };
             let args = Args {
                 rx: g.rx,
                 ry: g.ry,
@@ -2377,7 +2519,8 @@ impl ResampledRead {
                 dy1: (k.dy0 + k.dyn_) as i64 + g.vy.unwrap_or(0),
                 mask: mask.as_deref(),
                 nodata,
-                dt: T::DT,
+                integer_nodata,
+                dt: buffer,
                 max: self.max,
                 nan_aware: self.nan_aware,
                 ovr: (g.vx.unwrap_or(0) + bw as i64, g.vy.unwrap_or(0) + bh as i64),
@@ -2385,19 +2528,260 @@ impl ResampledRead {
             };
             // GDAL's palette branch uses palette alpha even when the surrounding
             // RasterIO block has a mixed mask. The fully masked block shortcut above still applies.
-            resample_block(self.method, &args, &win, inputs.palette)
+            match work(self.method, T::DT) {
+                Some(wt) => {
+                    // Averages a few rows at a time, which stay in the cache until they are stored.
+                    let (rows, mut at) = ((RUN / k.dxn.max(1)).max(16), (0, 0));
+                    work_values(self.method, wt, &args, &win, inputs.palette, rows, |vals, single| {
+                        out.store(&mut at, vals, single, (missing, exact), retyped);
+                    });
+                }
+                None => {
+                    let picked = if self.method == Method::Mode { mode(&args, &win) } else { near(&args, &win) };
+                    out.convert(&T::raster(picked));
+                }
+            }
         });
         if let Some(c) = cancel {
             c.check()?;
         }
-        let n = rows.len();
-        let mut out = vec![T::default(); bands * bw * n];
-        for ((b, k), part) in jobs.iter().zip(parts) {
-            for r in 0..k.dyn_ {
-                out[b * bw * n + (k.dy0 - rows.start + r) * bw + k.dx0..][..k.dxn].copy_from_slice(&part[r * k.dxn..][..k.dxn]);
+        Ok(())
+    }
+}
+
+/// Which pixels of a band of a read's source are valid.
+#[derive(Debug, Clone)]
+pub(crate) enum Mask {
+    All,
+    /// Those without this nodata value, or without the exact one of a 64-bit integer band, as
+    /// `GDALNoDataMaskBand` tells them: every pixel is valid when the band's type cannot hold the value.
+    Nodata(f64, Option<i128>),
+    /// Their weights, 0 for an invalid pixel.
+    Weights(Vec<u8>),
+}
+
+/// The weights of a block's source pixels.
+enum BlockMask {
+    /// All alike, and not 0.
+    Valid,
+    /// All 0.
+    Masked,
+    Mixed(Vec<u8>),
+}
+
+impl Mask {
+    /// The weights of a block of `(x, y, width, height)` pixels of a source of rows of `row` pixels;
+    /// `win` holds the block's values. Each block finds its own nodata pixels, while they are in the
+    /// cache: no mask of the source is made.
+    fn block<T: Sample>(&self, win: &[T], (x, y, w, h): (usize, usize, usize, usize), row: usize) -> BlockMask {
+        fn nodata<T: Copy>(win: &[T], is_nodata: impl Fn(T) -> bool + Copy) -> BlockMask {
+            // Counted by pieces, which the compiler does many values at once.
+            let count: usize = win.chunks(128).map(|piece| piece.iter().map(|&v| u8::from(is_nodata(v))).sum::<u8>() as usize).sum();
+            match count {
+                0 => BlockMask::Valid,
+                n if n == win.len() => BlockMask::Masked,
+                _ => BlockMask::Mixed(win.iter().map(|&v| if is_nodata(v) { 0 } else { 255 }).collect()),
             }
         }
-        Ok(out)
+        match self {
+            Self::All => BlockMask::Valid,
+            &Self::Nodata(_, exact) if exact.is_some() && matches!(T::DT, DataType::I64 | DataType::U64) => {
+                T::exact_nodata(exact).map_or(BlockMask::Valid, |exact| nodata(win, |v| v == exact))
+            }
+            &Self::Nodata(nd, _) if T::nodata_in_range(nd) => nodata(win, |v| v.is_nodata(nd)),
+            Self::Nodata(..) => BlockMask::Valid,
+            Self::Weights(weights) => {
+                let rows = || (y..y + h).map(|r| &weights[r * row + x..][..w]);
+                let first = rows().next().and_then(|r| r.first()).copied().unwrap_or(255);
+                let alike = |piece: &[u8]| piece.iter().fold(0, |d, v| d | (v ^ first)) == 0;
+                match first {
+                    _ if !rows().all(|r| r.chunks(256).all(alike)) => BlockMask::Mixed(rows().collect::<Vec<_>>().concat()),
+                    0 => BlockMask::Masked,
+                    _ => BlockMask::Valid,
+                }
+            }
+        }
+    }
+}
+
+macro_rules! block_rows {
+    ($($variant:ident($t:ty)),*) => {
+        /// The rows of a block in the buffer of a read, which the block's thread writes in place.
+        enum BlockRows<'a> {
+            $($variant(Vec<&'a mut [$t]>),)*
+        }
+
+        impl<'a> BlockRows<'a> {
+            /// The rows of `blocks`, rows of blocks from left to right, of each of `bands` bands: the
+            /// first band's from the value `at` of `out`, which holds the buffer's rows from `first`, of
+            /// `bw` values, and each band `stride` values after the one before.
+            fn split(
+                out: &'a mut RasterData,
+                at: usize,
+                blocks: &[ReadBlock],
+                bands: usize,
+                bw: usize,
+                first: usize,
+                stride: usize,
+            ) -> Vec<Self> {
+                match out {
+                    $(RasterData::$variant(v) => {
+                        split_rows(&mut v[at..], blocks, bands, bw, first, stride).into_iter().map(Self::$variant).collect()
+                    })*
+                }
+            }
+
+            /// Writes work values as samples, from the `(row, col)` cursor `at` ([`store_rows`]).
+            fn store(&mut self, at: &mut (usize, usize), vals: &[f64], single: bool, nodata: (f64, Option<i128>), retyped: bool) {
+                match self {
+                    $(Self::$variant(rows) => store_rows(rows, at, vals, single, nodata, retyped),)*
+                }
+            }
+
+            /// Writes the nodata value everywhere.
+            fn fill(&mut self, nodata: f64, exact: Option<i128>) {
+                match self {
+                    $(Self::$variant(rows) => rows.iter_mut().for_each(|row| row.fill(stored_nodata(nodata, exact))),)*
+                }
+            }
+
+            /// Writes samples of any type ([`converted`]).
+            fn convert(&mut self, data: &RasterData) {
+                match (self, data) {
+                    $((Self::$variant(rows), RasterData::$variant(v)) => write_rows(rows, &mut (0, 0), v, |v| v),)*
+                    (Self::U64(rows), RasterData::I64(v)) => write_rows(rows, &mut (0, 0), v, i64_as_u64),
+                    (Self::I64(rows), RasterData::U64(v)) => write_rows(rows, &mut (0, 0), v, u64_as_i64),
+                    $((Self::$variant(rows), data) => convert_rows(rows, data),)*
+                }
+            }
+        }
+    };
+}
+block_rows!(U8(u8), I8(i8), U16(u16), I16(i16), U32(u32), I32(i32), U64(u64), I64(i64), F32(f32), F64(f64));
+
+/// [`BlockRows::split`] of a buffer's values: a slice for each row of a block, or one for a block as
+/// wide as the buffer.
+fn split_rows<'a, V>(
+    out: &'a mut [V],
+    blocks: &[ReadBlock],
+    bands: usize,
+    bw: usize,
+    first: usize,
+    stride: usize,
+) -> Vec<Vec<&'a mut [V]>> {
+    let slices = |k: &ReadBlock| if k.dxn == bw { 1 } else { k.dyn_ };
+    let mut parts: Vec<Vec<&'a mut [V]>> = (0..bands).flat_map(|_| blocks.iter().map(|k| Vec::with_capacity(slices(k)))).collect();
+    let (mut rest, mut at) = (out, 0);
+    for b in 0..bands {
+        let mut parts = &mut parts[b * blocks.len()..];
+        for across in blocks.chunk_by(|a, b| a.dy0 == b.dy0) {
+            let start = b * stride + (across[0].dy0 - first) * bw;
+            rest = &mut std::mem::take(&mut rest)[start - at..];
+            at = start;
+            let (these, after) = std::mem::take(&mut parts).split_at_mut(across.len());
+            parts = after;
+            // The rows of a block as wide as the buffer follow each other: one slice.
+            let count = slices(&across[0]);
+            for _ in 0..count {
+                for (part, k) in these.iter_mut().zip(across) {
+                    let len = k.dxn * k.dyn_ / count;
+                    let (row, after) = std::mem::take(&mut rest).split_at_mut(len);
+                    part.push(row);
+                    rest = after;
+                    at += len;
+                }
+            }
+        }
+    }
+    parts
+}
+
+/// Writes `vals`, row after row from `(row, col)` in `rows`, advancing `at` past them.
+fn write_rows<S: Copy, V>(rows: &mut [&mut [V]], at: &mut (usize, usize), mut vals: &[S], f: impl Fn(S) -> V) {
+    let (mut r, mut c) = *at;
+    while !vals.is_empty() && r < rows.len() {
+        let row = &mut rows[r][c..];
+        let (these, after) = vals.split_at(row.len().min(vals.len()));
+        for (o, &v) in row.iter_mut().zip(these) {
+            *o = f(v);
+        }
+        c += these.len();
+        if c == rows[r].len() {
+            r += 1;
+            c = 0;
+        }
+        vals = after;
+    }
+    *at = (r, c);
+}
+
+/// A nodata value as a sample; the `exact` one of a 64-bit source is clamped to the 64-bit types,
+/// others take the rounded one. An infinite value stays infinite in Float32.
+fn stored_nodata<V: Sample>(nodata: f64, exact: Option<i128>) -> V {
+    let range = if V::DT == DataType::I64 { (i64::MIN.into(), i64::MAX.into()) } else { (0, u64::MAX.into()) };
+    V::exact_nodata(exact.map(|v| v.clamp(range.0, range.1))).unwrap_or_else(|| V::from_work(nodata, V::DT == DataType::F32))
+}
+
+/// Writes work values as samples ([`Sample::from_work`]). With an exact nodata value of 64 bits, the
+/// kernels left NaN where it goes. `retyped` samples are not of the source's type.
+fn store_rows<V: Sample>(
+    rows: &mut [&mut [V]],
+    at: &mut (usize, usize),
+    vals: &[f64],
+    single: bool,
+    (nodata, exact): (f64, Option<i128>),
+    retyped: bool,
+) {
+    let missing: V = stored_nodata(nodata, exact);
+    if retyped && !single && V::DT == DataType::F32 {
+        // GDAL 3.13's `GDALCopyWords` stores a `double` past the type's largest value as that value.
+        let max = f64::from(f32::MAX);
+        let holes = exact.is_some();
+        return write_rows(rows, at, vals, |v| if holes && v.is_nan() { missing } else { V::from_work(v.clamp(-max, max), single) });
+    }
+    // Without holes, the loop has no such test, which would keep it from converting several values at once.
+    match exact {
+        Some(_) => write_rows(rows, at, vals, |v| if v.is_nan() { missing } else { V::from_work(v, single) }),
+        None => write_rows(rows, at, vals, |v| V::from_work(v, single)),
+    }
+}
+
+/// Writes samples of another type, converted as `GDALCopyWords` does, through a few `f64` at a time.
+fn convert_rows<V: Sample>(rows: &mut [&mut [V]], data: &RasterData) {
+    const PIECE: usize = 4096;
+    let (mut at, mut vals) = (0, Vec::with_capacity(PIECE.min(data.len())));
+    for piece in rows.iter_mut().flat_map(|row| row.chunks_mut(PIECE)) {
+        let part = at..at + piece.len();
+        at = part.end;
+        vals.clear();
+        crate::pixel::with_data!(data, v => vals.extend(v[part].iter().map(|v| v.to_f64())));
+        store_rows(&mut [piece], &mut (0, 0), &vals, false, (0.0, None), true);
+    }
+}
+
+/// 64-bit integers are not converted through `f64`, which rounds values past 2^53.
+fn i64_as_u64(v: i64) -> u64 {
+    v.max(0) as u64
+}
+
+fn u64_as_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// Samples converted to `t` as `GDALCopyWords` converts them (GDAL 3.13.3).
+pub(crate) fn converted(data: RasterData, t: DataType) -> RasterData {
+    if data.data_type() == t {
+        return data;
+    }
+    match (data, t) {
+        (RasterData::I64(v), DataType::U64) => RasterData::U64(v.into_iter().map(i64_as_u64).collect()),
+        (RasterData::U64(v), DataType::I64) => RasterData::I64(v.into_iter().map(u64_as_i64).collect()),
+        (data, _) => {
+            let mut out = RasterData::new_filled(t, data.len(), 0.0);
+            let whole = ReadBlock { dxn: data.len(), dyn_: 1, ..ReadBlock::default() };
+            BlockRows::split(&mut out, 0, &[whole], 1, data.len(), 0, 0).iter_mut().for_each(|o| o.convert(&data));
+            out
+        }
     }
 }
 
@@ -2412,15 +2796,6 @@ pub(crate) fn nbits_max(bits: u32, t: DataType) -> Option<f64> {
         _ => return None,
     };
     (bits > 0 && bits < type_bits).then(|| ((1u64 << bits) - 1) as f64)
-}
-
-/// The mask GDAL's `GDALNoDataMaskBand` gives values: 0 where they are the nodata value, else
-/// 255. `None` when the nodata value is not one of the type's (the band is then all valid).
-pub(crate) fn nodata_mask(values: &RasterData, nodata: f64) -> Option<Vec<u8>> {
-    fn mask<T: Sample>(v: &[T], nd: f64) -> Option<Vec<u8>> {
-        T::nodata_in_range(nd).then(|| v.iter().map(|x| if x.is_nodata(nd) { 0 } else { 255 }).collect())
-    }
-    crate::pixel::with_data!(values, v => mask(v, nodata))
 }
 
 #[cfg(test)]
@@ -2537,6 +2912,8 @@ mod tests {
     /// for doubles too (about 4.77e-3 about 9999), in the band's precision.
     #[test]
     fn nodata_masks_take_gdals_tolerance() {
+        let nodata_mask =
+            |values: &RasterData, nodata| crate::pixel::with_data!(values, v => block_weights(&Mask::Nodata(nodata, None), v));
         let f64s = RasterData::F64(vec![9999.0, 9999.000000000002, 9999.004, 9998.996, 9999.005, 9998.995, f64::NAN, 1.0]);
         assert_eq!(nodata_mask(&f64s, 9999.0), Some(vec![0, 0, 0, 0, 255, 255, 255, 255]));
         // In single precision: 9999.004 and 9999.005 are 9999.00390625 and 9999.0048828125.
@@ -2545,6 +2922,244 @@ mod tests {
         assert_eq!(nodata_mask(&RasterData::F64(vec![f64::NAN, 0.0]), f64::NAN), Some(vec![0, 255]));
         // About 0, only 0 is the nodata value.
         assert_eq!(nodata_mask(&RasterData::F64(vec![0.0, 1e-300, -0.0]), 0.0), Some(vec![0, 255, 0]));
+    }
+
+    /// The weights of a source of one row, as one block takes them.
+    fn block_weights<T: Sample>(mask: &Mask, values: &[T]) -> Option<Vec<u8>> {
+        match mask.block(values, (0, 0, values.len(), 1), values.len()) {
+            BlockMask::Valid => None,
+            BlockMask::Masked => Some(vec![0; values.len()]),
+            BlockMask::Mixed(weights) => Some(weights),
+        }
+    }
+
+    /// A block without a valid pixel is filled with the nodata value in the buffer's type: rounded and
+    /// clamped to it, as GDAL 3.13.3 gives it, but exact between 64-bit integers, where GDAL goes
+    /// through `f64`. Mode, which picks a value of the source, gives the same.
+    #[test]
+    fn a_block_without_valid_pixels_is_the_nodata_value_in_the_buffers_type() {
+        let two53 = 1i64 << 53;
+        let exact = two53 + 1;
+        // The pixels, all of them nodata, the nodata value, the exact one, and what each buffer holds.
+        let cases = [
+            (
+                RasterData::U8(vec![255; 16]),
+                255.0,
+                None,
+                vec![RasterData::I8(vec![127]), RasterData::U16(vec![255]), RasterData::F32(vec![255.0])],
+            ),
+            (
+                RasterData::I16(vec![-9999; 16]),
+                -9999.0,
+                None,
+                vec![RasterData::U8(vec![0]), RasterData::U64(vec![0]), RasterData::F32(vec![-9999.0])],
+            ),
+            (
+                RasterData::F32(vec![-1.5e30; 16]),
+                f64::from(-1.5e30f32),
+                None,
+                vec![RasterData::I16(vec![i16::MIN]), RasterData::F64(vec![f64::from(-1.5e30f32)])],
+            ),
+            (
+                RasterData::I64(vec![exact; 16]),
+                exact as f64,
+                Some(exact.into()),
+                vec![RasterData::I64(vec![exact]), RasterData::U64(vec![exact as u64]), RasterData::F64(vec![two53 as f64])],
+            ),
+            // Halves round away from zero.
+            (RasterData::F32(vec![2.5; 16]), 2.5, None, vec![RasterData::U8(vec![3]), RasterData::I64(vec![3])]),
+            (RasterData::F64(vec![-2.5; 16]), -2.5, None, vec![RasterData::I16(vec![-3]), RasterData::F32(vec![-2.5])]),
+            (RasterData::I64(vec![-5; 16]), -5.0, Some(-5), vec![RasterData::U64(vec![0]), RasterData::I32(vec![-5])]),
+            (
+                RasterData::U64(vec![u64::MAX; 16]),
+                u64::MAX as f64,
+                Some(u64::MAX.into()),
+                vec![RasterData::U64(vec![u64::MAX]), RasterData::I64(vec![i64::MAX]), RasterData::U8(vec![255])],
+            ),
+        ];
+        for method in ["average", "bilinear", "mode"] {
+            let read = crate::ops::rasterio::ResampledWindow {
+                resampling: method.into(),
+                raster: (4, 4),
+                window: (0, 0, 4, 4),
+                fwindow: (0.0, 0.0, 4.0, 4.0),
+                buf: (1, 1),
+                block_width: 4,
+                dataset: false,
+            };
+            for (pixels, nodata, integer_nodata, expected) in &cases {
+                for expected in expected {
+                    let mut out = RasterData::new_filled(expected.data_type(), 1, 1.0);
+                    let inputs = BandResampling { nodata: Some(*nodata), integer_nodata: *integer_nodata, palette: &[] };
+                    let mask = [Mask::Nodata(*nodata, *integer_nodata)];
+                    read.read().unwrap().read_rows_into(pixels, (0, 0, 4, 4), 0..1, &mask, inputs, 0..1, &mut out, (0, 1), None).unwrap();
+                    assert_eq!(format!("{out:?}"), format!("{expected:?}"), "{method} of {:?}", pixels.data_type());
+                }
+            }
+        }
+    }
+
+    /// The blocks of a read get their rows of each band, one slice for a block as wide as the buffer
+    /// however many rows it has.
+    #[test]
+    fn blocks_as_wide_as_the_buffer_are_one_slice() {
+        let block = |dx0, dxn, dy0, dyn_| ReadBlock { dx0, dxn, dy0, dyn_, ..ReadBlock::default() };
+        // Two bands of 3 x 5 pixels, whose rows from 1 are held; the blocks cover rows 1 to 4.
+        let mut out: Vec<usize> = (0..24).collect();
+        let wide = split_rows(&mut out, &[block(0, 3, 1, 3), block(0, 3, 4, 1)], 2, 3, 1, 12);
+        assert_eq!(
+            wide,
+            [vec![&[0, 1, 2, 3, 4, 5, 6, 7, 8][..]], vec![&[9, 10, 11]], vec![&[12, 13, 14, 15, 16, 17, 18, 19, 20]], vec![&[21, 22, 23]]]
+        );
+        let halves = split_rows(&mut out, &[block(0, 2, 1, 2), block(2, 1, 1, 2)], 2, 3, 1, 12);
+        assert_eq!(halves, [vec![&[0, 1][..], &[3, 4]], vec![&[2], &[5]], vec![&[12, 13], &[15, 16]], vec![&[14], &[17]]]);
+    }
+
+    /// Integers averaged by a factor of 2 are the sum of four plus 2, divided by 4, up to the type's
+    /// largest value: written as they are or in another type.
+    #[test]
+    fn integers_averaged_by_two_round_half_up() {
+        const W: usize = 74;
+        fn check<T: Sample>(values: Vec<T>) {
+            let read = crate::ops::rasterio::ResampledWindow {
+                resampling: "average".into(),
+                raster: (W, 2),
+                window: (0, 0, W as i64, 2),
+                fwindow: (0.0, 0.0, W as f64, 2.0),
+                buf: (W / 2, 1),
+                block_width: W,
+                dataset: false,
+            };
+            let expected: Vec<f64> = (0..W / 2)
+                .map(|i| [2 * i, 2 * i + 1, W + 2 * i, W + 2 * i + 1].iter().map(|&k| values[k].to_f64() as u64).sum::<u64>())
+                .map(|sum| ((sum + 2) / 4) as f64)
+                .collect();
+            let (values, region) = (T::raster(values), (0, 0, W, 2));
+            assert_eq!(read.resample(&values, region, 1, vec![None], None).unwrap().to_f64_vec(), expected);
+            let mut out = RasterData::new_filled(DataType::F32, W / 2, 0.0);
+            let inputs = BandResampling { nodata: None, integer_nodata: None, palette: &[] };
+            read.read().unwrap().read_rows_into(&values, region, 0..1, &[Mask::All], inputs, 0..1, &mut out, (0, W / 2), None).unwrap();
+            assert_eq!((out.data_type(), out.to_f64_vec()), (DataType::F32, expected));
+        }
+        // The largest values first, then sums of every remainder.
+        check((0..2 * W).map(|k| if k % W < 4 { u8::MAX } else { (k * k % 251) as u8 }).collect());
+        check((0..2 * W).map(|k| if k % W < 4 { u16::MAX } else { (k * k * 977 % 65_521) as u16 }).collect());
+    }
+
+    /// The averages of a block are stored a few rows at a time, each where a read of its row alone puts
+    /// it, whether the blocks are as wide as the buffer or not.
+    #[test]
+    fn averages_stored_by_runs_of_rows_are_those_of_each_row() {
+        fn check(
+            values: &RasterData,
+            (w, h): (usize, usize),
+            (bw, bh): (usize, usize),
+            method: &str,
+            block_width: usize,
+            nodata: Option<f64>,
+            buffer: DataType,
+        ) {
+            let whole = crate::ops::rasterio::ResampledWindow {
+                resampling: method.into(),
+                raster: (w, h),
+                window: (0, 0, w as i64, h as i64),
+                fwindow: (0.0, 0.0, w as f64, h as f64),
+                buf: (bw, bh),
+                block_width,
+                dataset: false,
+            };
+            let whole = whole.read().unwrap();
+            let g = whole.geometry();
+            if block_width < w {
+                assert!(g.blocks.iter().any(|b| b.dxn < bw), "expected narrow blocks for {w}x{h} with block_width={block_width}");
+            }
+            assert!(g.blocks.iter().any(|b| b.dyn_ > (8192 / b.dxn.max(1)).max(16)), "expected multiple runs per block");
+            let inputs = BandResampling { nodata, integer_nodata: None, palette: &[] };
+            let mask = [nodata.map_or(Mask::All, |nd| Mask::Nodata(nd, None))];
+            let mut out = RasterData::new_filled(buffer, bw * bh, 0.0);
+            whole.read_rows_into(values, (0, 0, w, h), 0..1, &mask, inputs, 0..bh, &mut out, (0, bw * bh), None).unwrap();
+            // One row at a time, from the kernel itself.
+            let expected: Vec<f64> = crate::pixel::with_data!(values, v => {
+                let weights: Option<Vec<u8>> = nodata.map(|nd| v.iter().map(|v| if v.to_f64() == nd { 0 } else { 255 }).collect());
+                (0..bh as i64)
+                    .flat_map(|dy0| {
+                        let a = Args {
+                            rx: g.rx,
+                            ry: g.ry,
+                            sdx: g.sdx,
+                            sdy: g.sdy,
+                            cx0: 0,
+                            cxn: w as i64,
+                            cy0: 0,
+                            cyn: h as i64,
+                            dx0: 0,
+                            dx1: bw as i64,
+                            dy0,
+                            dy1: dy0 + 1,
+                            mask: weights.as_deref(),
+                            nodata,
+                            integer_nodata: None,
+                            dt: buffer,
+                            max: None,
+                            nan_aware: true,
+                            ovr: (bw as i64, bh as i64),
+                            pieces: 1,
+                        };
+                        resample_block(whole.method, &a, v, &[]).into_iter().map(|v| v.to_f64()).collect::<Vec<_>>()
+                    })
+                    .collect()
+            });
+            assert_eq!((out.data_type(), out.to_f64_vec()), (buffer, expected), "{method}, blocks of {block_width}, nodata={nodata:?}");
+        }
+        const BW: usize = 300;
+        const BH: usize = 70;
+        for (w, h) in [(2 * BW, 2 * BH), (2 * BW + 77, 3 * BH - 11)] {
+            let bytes: Vec<u8> = (0..w * h).map(|k| (k * k % 251) as u8).collect();
+            let shorts = RasterData::U16(bytes.iter().map(|&v| v.into()).collect());
+            let bytes = RasterData::U8(bytes);
+            for method in ["average", "rms"] {
+                check(&bytes, (w, h), (BW, BH), method, w, Some(3.0), DataType::U8);
+                check(&bytes, (w, h), (BW, BH), method, w, Some(3.0), DataType::F32);
+                check(&shorts, (w, h), (BW, BH), method, w, Some(3.0), DataType::I32);
+            }
+        }
+        // Source over a megapixel with narrow blocks (`dxn < bw`) and width > 512 (the 16-row floor),
+        // exercising separate row slices, cursor advancement across runs, and the unmasked fast path.
+        let (w, h, bw, bh) = (8192, 140, 4096, 70);
+        let bytes = RasterData::U8((0..w * h).map(|k| (k * k % 251) as u8).collect());
+        for method in ["average", "rms"] {
+            for nodata in [Some(3.0), None] {
+                check(&bytes, (w, h), (bw, bh), method, 128, nodata, DataType::U8);
+            }
+            check(&bytes, (w, h), (bw, bh), method, 128, Some(3.0), DataType::F32);
+        }
+    }
+
+    /// Each block finds its own nodata pixels and weights: none when it is all valid, whatever the
+    /// other blocks hold.
+    #[test]
+    fn a_block_is_masked_by_its_own_pixels() {
+        let mut values = vec![7u16; 1000];
+        let nodata = Mask::Nodata(0.0, None);
+        assert_eq!(block_weights(&nodata, &values), None);
+        assert_eq!(block_weights(&nodata, &[0u16; 300]), Some(vec![0; 300]));
+        values[999] = 0;
+        let weights = block_weights(&nodata, &values).unwrap();
+        assert!(weights[..999].iter().all(|&w| w == 255) && weights[999] == 0);
+        // Values the type cannot hold are no nodata.
+        assert_eq!(block_weights(&Mask::Nodata(-1.0, None), &values), None);
+        assert_eq!(block_weights(&Mask::All, &values), None);
+        // The exact value of a 64-bit band, which `f64` rounds to its neighbour's, or one it cannot hold.
+        let long = [(1i64 << 53) + 1, 1 << 53];
+        let nd = (1i64 << 53) as f64;
+        assert_eq!(block_weights(&Mask::Nodata(nd, Some((1 << 53) + 1)), &long), Some(vec![0, 255]));
+        assert_eq!(block_weights(&Mask::Nodata(nd, None), &long), Some(vec![255, 0]));
+        assert_eq!(block_weights(&Mask::Nodata(1e19, Some(10_000_000_000_000_000_000)), &long), None);
+        // A block of 2 x 2 pixels at (1, 1) of 4 x 3 weights.
+        let block = |weights: [u8; 12]| Mask::Weights(weights.to_vec()).block(&[0u8; 4], (1, 1, 2, 2), 4);
+        assert!(matches!(block([0, 0, 0, 0, 0, 9, 9, 0, 0, 9, 9, 0]), BlockMask::Valid));
+        assert!(matches!(block([9, 9, 9, 9, 9, 0, 0, 9, 9, 0, 0, 9]), BlockMask::Masked));
+        assert!(matches!(block([0, 0, 0, 0, 0, 1, 2, 0, 0, 3, 4, 0]), BlockMask::Mixed(m) if m == [1, 2, 3, 4]));
     }
 
     /// A row of blocks computed in pieces of its rows on the thread pool is the one computed in

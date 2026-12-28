@@ -635,10 +635,10 @@ pub(crate) trait WindowSource: Send + Sync {
     fn read_resampled(&mut self, _options: &crate::ResampledReadOptions) -> Result<Option<RasterData>> {
         Ok(None)
     }
-    /// Forwards a read in the caller's working type when supported. Unsupported typed reads
+    /// Forwards a read into a buffer of the caller's type when supported. Unsupported typed reads
     /// use the generic kernel path rather than rounding to the source's native type first.
-    fn read_resampled_as(&mut self, options: &crate::ResampledReadOptions, working_type: Option<DataType>) -> Result<Option<RasterData>> {
-        if working_type.is_some() { Ok(None) } else { self.read_resampled(options) }
+    fn read_resampled_as(&mut self, options: &crate::ResampledReadOptions, buffer_type: Option<DataType>) -> Result<Option<RasterData>> {
+        if buffer_type.is_some() { Ok(None) } else { self.read_resampled(options) }
     }
     /// Reads the pixels at columns `cols` of rows `rows` of a level (see
     /// [`LazyRaster::read_sampled`]), when the source reads them from the blocks that hold them
@@ -754,8 +754,8 @@ impl WindowSource for SharedRaster {
     fn read_resampled(&mut self, options: &crate::ResampledReadOptions) -> Result<Option<RasterData>> {
         self.lock()?.source_read_resampled(options)
     }
-    fn read_resampled_as(&mut self, options: &crate::ResampledReadOptions, working_type: Option<DataType>) -> Result<Option<RasterData>> {
-        self.lock()?.source_read_resampled_as(options, working_type)
+    fn read_resampled_as(&mut self, options: &crate::ResampledReadOptions, buffer_type: Option<DataType>) -> Result<Option<RasterData>> {
+        self.lock()?.source_read_resampled_as(options, buffer_type)
     }
     fn alpha_band(&self) -> Option<usize> {
         self.alpha
@@ -1858,7 +1858,7 @@ impl LazyRaster {
         }
     }
 
-    /// Exact integer nodata from native TIFF tags. PAM overrides remain f64 metadata.
+    /// Exact 64-bit integer nodata from native TIFF tags or PAM `<NoDataValue>` overrides.
     pub(crate) fn band_integer_nodata(&self, band: usize, overview: Option<usize>) -> Option<i128> {
         if let (Some(ovr), Some(i)) = (&self.sidecar_ovr, overview)
             && let Some(&(_, idx)) = ovr.levels.get(i)
@@ -1868,11 +1868,20 @@ impl LazyRaster {
         let tiff = match &self.inner {
             Inner::Tiff(tiff) => tiff,
             // A shared handle asks the raster it shares.
-            Inner::Source(_, source) => return source.band_integer_nodata(band, overview),
-            Inner::Memory(_) => return None,
+            Inner::Source(ds, source) => {
+                return source
+                    .band_integer_nodata(band, overview)
+                    .or_else(|| overview.is_none().then(|| ds.band_integer_nodata(band)).flatten());
+            }
+            Inner::Memory(ds) => return overview.is_none().then(|| ds.band_integer_nodata(band)).flatten(),
         };
         let tags = tiff.tags_at_level(overview.map_or(0, |i| i + 1));
-        if tags.band_nodata.iter().any(|(b, _)| *b == band) { None } else { tags.integer_nodata }
+        let raw = if tags.band_nodata.iter().any(|(b, _)| *b == band) {
+            tags.band_integer_nodata.iter().find(|(b, _)| *b == band).map(|(_, v)| *v)
+        } else {
+            tags.integer_nodata
+        };
+        crate::dataset::exact_nodata_for_type(raw, self.level_band_nodata(&[band], overview)[0], self.band_data_type(band))
     }
 
     /// The declared type of one band (numbered from 1), when the source declares per-band types
@@ -2471,6 +2480,8 @@ impl LazyRaster {
                 driver: ds.driver,
                 has_nodata: ds.has_nodata,
                 band_nodata: ds.band_nodata.clone(),
+                integer_nodata: ds.integer_nodata,
+                band_integer_nodata: ds.band_integer_nodata.clone(),
                 band_metadata: ds.band_metadata.clone(),
                 gcps: ds.gcps.clone(),
                 affine: ds.affine,
@@ -2504,6 +2515,7 @@ impl LazyRaster {
         let first_nodata = ds.band_nodata.first().copied().flatten();
         ds.has_nodata = first_nodata.is_some();
         ds.raster.nodata = first_nodata.unwrap_or(-9999.);
+        self.apply_integer_nodata(&mut ds, &(1..=self.band_count()).collect::<Vec<_>>(), None);
         ds.set_geo_transform(self.geo_transform());
         ds.geotransform_present = Some(self.geotransform_present());
         if let Inner::Tiff(t) = &self.inner {
@@ -3346,6 +3358,7 @@ impl LazyRaster {
         let gcp = |pixel: f64, line: f64| (pixel * lw as f64 / full_cols - x, line * lh as f64 / full_rows - y);
         let whole = options.overview.is_none() && window == Window::full(lw, lh);
         let mut dataset = self.window_dataset(&bands, band_nodata, data, (window.width, window.height), geo_transform, gcp, whole)?;
+        self.apply_integer_nodata(&mut dataset, &bands, options.overview);
         if options.overview.is_some() && !dataset.complex {
             if let Some(&first_band) = bands.first() {
                 dataset.color_table = self.level_band_color_table(first_band, options.overview)?.to_vec();
@@ -3642,6 +3655,21 @@ impl LazyRaster {
             }
         }
         Ok(ds)
+    }
+
+    pub(crate) fn apply_integer_nodata(&self, ds: &mut RasterDataset, bands: &[usize], overview: Option<usize>) {
+        if !matches!(ds.raster.data_type, DataType::I64 | DataType::U64) {
+            return;
+        }
+        let values: Vec<Option<i128>> = bands
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| crate::dataset::exact_nodata(self.band_integer_nodata(b, overview), ds.band_nodata(i + 1)))
+            .collect();
+        if values.iter().any(Option::is_some) {
+            ds.integer_nodata = values.first().copied().flatten();
+            ds.band_integer_nodata = values;
+        }
     }
 
     /// Whether a window of the raster reads only the parts of it the window covers and gives the
@@ -4240,14 +4268,14 @@ impl LazyRaster {
         self.source_read_resampled_as(options, None)
     }
 
-    /// Forwards the caller's kernel working type through virtual and shared sources.
+    /// Forwards the type of the caller's buffer through virtual and shared sources.
     pub(crate) fn source_read_resampled_as(
         &mut self,
         options: &crate::ResampledReadOptions,
-        working_type: Option<DataType>,
+        buffer_type: Option<DataType>,
     ) -> Result<Option<RasterData>> {
         match &mut self.inner {
-            Inner::Source(_, source) => source.read_resampled_as(options, working_type),
+            Inner::Source(_, source) => source.read_resampled_as(options, buffer_type),
             _ => Ok(None),
         }
     }
@@ -5740,8 +5768,15 @@ impl TiffRaster {
             && can_reopen
             && (!keep || cw.saturating_mul(ch).saturating_mul(spp * self.data_type.size_bytes()) >= PLACED_BY_WORKERS)
         {
-            let places =
-                ChunkPlaces { planes: planes.clone(), per_plane, across, chunk: (cw, ch), window: w, spp, lerc: compression == 34887 };
+            let places = ChunkPlaces {
+                planes: planes.clone(),
+                per_plane,
+                across,
+                chunk: (cw, ch),
+                window: w,
+                spp,
+                reuses: codec.as_ref().is_some_and(|c| c.reuses_tiles()),
+            };
             let cached = keep.then_some((handle, ifd));
             // SAFETY: `out` is not used before `decode_chunks` returned, which drops the value or leaves
             // it to no thread by then (see there), and `misses` lists a chunk once.
@@ -5995,8 +6030,16 @@ pub(crate) fn nodata_filled(
         }
     }
     for (output_band, band) in bands.iter().enumerate() {
-        if let Some((_, nodata)) = tags.band_nodata.iter().find(|(b, _)| *b == (band - 1) / parts + 1) {
-            crate::pixel::with_data!(&mut out, values => values[output_band * plane..(output_band + 1) * plane].fill(*nodata as _));
+        let b = (band - 1) / parts + 1;
+        if let Some((_, nodata)) = tags.band_nodata.iter().find(|(i, _)| *i == b) {
+            let exact = tags.band_integer_nodata.iter().find(|(i, _)| *i == b).map(|(_, v)| *v);
+            match (&mut out, crate::dataset::exact_nodata_for_type(exact, Some(*nodata), data_type)) {
+                (RasterData::I64(values), Some(v)) => values[output_band * plane..(output_band + 1) * plane].fill(v as i64),
+                (RasterData::U64(values), Some(v)) => values[output_band * plane..(output_band + 1) * plane].fill(v as u64),
+                _ => {
+                    crate::pixel::with_data!(&mut out, values => values[output_band * plane..(output_band + 1) * plane].fill(*nodata as _));
+                }
+            }
         }
     }
     Ok(out)
@@ -6441,8 +6484,10 @@ struct ChunkPlaces {
     chunk: (usize, usize),
     window: Window,
     spp: usize,
-    /// Whether they are LERC's.
-    lerc: bool,
+    /// Whether their codec decodes into the buffers of earlier ones ([`ChunkCodec::reuses_tiles`]).
+    ///
+    /// [`ChunkCodec::reuses_tiles`]: crate::tiff_codecs::ChunkCodec::reuses_tiles
+    reuses: bool,
 }
 
 /// The smallest tiles, decoded, that the threads which decode them place when they are to be cached.
@@ -6481,9 +6526,9 @@ impl ChunkPlaces {
             }
             match cached {
                 Some((handle, ifd)) => crate::block_cache::insert_many(handle, ifd, chunks),
-                // A LERC decoder allocates its own.
-                None if self.lerc => {}
-                None => crate::geotiff::reuse_tiles(chunks),
+                None if self.reuses => crate::geotiff::reuse_tiles(chunks),
+                // Not held beside the buffers that the decoder allocates for the next.
+                None => chunks.clear(),
             }
             Ok(())
         })

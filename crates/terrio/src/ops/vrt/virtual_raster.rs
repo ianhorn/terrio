@@ -816,7 +816,7 @@ fn source_input_paths_inner(path: &str, include_sidecars: bool) -> Result<Vec<St
 }
 
 // Parse the filename once for both relative-reference resolution and overwrite inventory.
-// Zarr's unquoted form denotes an entire store; quoted forms may select an array.
+// Zarr's unquoted form may denote a store or `store:/array`; quoted forms split at the closing quote.
 pub(crate) fn subdataset_parts(name: &str) -> Result<Option<(&str, &str, &str)>> {
     if let Some(parts) = crate::drivers::hdf4_name_parts(name) {
         return Ok(Some(parts));
@@ -827,7 +827,15 @@ pub(crate) fn subdataset_parts(name: &str) -> Result<Option<(&str, &str, &str)>>
             let (file, suffix) = if let Some(quoted) = rest.strip_prefix('"') {
                 quoted.split_once('"').ok_or_else(|| invalid("unterminated source filename"))?
             } else if prefix == "ZARR:" {
-                (rest, "")
+                // By the name alone: a remote document must not make this look for local files.
+                let (store, _) = crate::vfs::split_unquoted_zarr(rest);
+                let named = crate::formats::names_zarr_store;
+                let store = if !named(store) && named(rest) { rest } else { store };
+                (store, &rest[store.len()..])
+            } else if prefix == "HDF5:"
+                && let Some(at) = unquoted_hdf5_end(rest)
+            {
+                rest.split_at(at)
             } else {
                 let (file, _) = rest.rsplit_once(':').ok_or_else(|| invalid("subdataset has no variable"))?;
                 (file, &rest[file.len()..])
@@ -846,6 +854,27 @@ pub(crate) fn subdataset_parts(name: &str) -> Result<Option<(&str, &str, &str)>>
         return Err(unsupported("source inventory for this subdataset selector"));
     }
     Ok(None)
+}
+
+/// Where the file ends in an unquoted `file://group/dataset`: at the first `:/`, as its driver reads it
+/// (the dataset can have colons), past a URL's scheme or a Windows drive. In `a.h5://`, `a.h5` is the
+/// file: no scheme has a dot.
+fn unquoted_hdf5_end(rest: &str) -> Option<usize> {
+    let drive = rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && rest.get(1..3) == Some(":/");
+    let address = crate::vfs::url_scheme_end(rest).filter(|&at| {
+        let scheme = rest[..at].trim_end_matches("://");
+        !scheme.rsplit('/').next().unwrap_or(scheme).contains('.')
+    });
+    let start = address.unwrap_or(if drive { 2 } else { 0 });
+    rest[start..].find(":/").map(|at| start + at).or_else(|| rest.find(":/"))
+}
+
+/// Reconstructs a subdataset name from [`subdataset_parts`] after rewriting its file path.
+/// GeoPackage subdataset names use unquoted `GPKG:<path>:<table>`, unless the table has a colon; the
+/// others quote the file.
+pub(crate) fn format_subdataset(prefix: &str, file: &str, suffix: &str) -> String {
+    let table_has_colon = suffix.get(1..).is_some_and(|table| table.contains(':'));
+    if prefix == "GPKG:" && !table_has_colon { format!("{prefix}{file}{suffix}") } else { format!("{prefix}\"{file}\"{suffix}") }
 }
 
 // GDALDataTypeUnionWithValue-style inference for nodata metadata.
@@ -1928,7 +1957,7 @@ impl WindowSource for Reader {
         self.read_resampled_as(options, None)
     }
 
-    fn read_resampled_as(&mut self, options: &ResampledReadOptions, working_type: Option<DataType>) -> Result<Option<RasterData>> {
+    fn read_resampled_as(&mut self, options: &ResampledReadOptions, buffer_type: Option<DataType>) -> Result<Option<RasterData>> {
         let (Some(request), &[band]) = (options.window, options.bands.as_slice()) else { return Ok(None) };
         let description = self.description.clone();
         if description.warped || options.resampling == Resampling::Nearest {
@@ -1939,7 +1968,7 @@ impl WindowSource for Reader {
             return Ok(None);
         }
         let _depth = ReadDepth::enter()?;
-        self.read_resampled_band(&description.layout.bands[band - 1], element, request, options, working_type)
+        self.read_resampled_band(&description.layout.bands[band - 1], element, request, options, buffer_type)
     }
 }
 
@@ -2488,9 +2517,9 @@ impl Reader {
         element: &xml::Element,
         request: (f64, f64, f64, f64),
         options: &ResampledReadOptions,
-        working_type: Option<DataType>,
+        buffer_type: Option<DataType>,
     ) -> Result<Option<RasterData>> {
-        let output_type = working_type.unwrap_or(band.data_type);
+        let output_type = buffer_type.unwrap_or(band.data_type);
         let elements = element.children.iter().filter(|e| is_source_element(e));
         let (x, y, w, h) = request;
         let (bw, bh) = options.size;
@@ -2587,16 +2616,10 @@ impl Reader {
             } else {
                 output_type
             };
-            let working_type = if source.driver() == crate::formats::RasterDriver::VRT {
-                matches!(buffer_type, DataType::F32 | DataType::F64).then_some(buffer_type)
-            } else {
-                crate::resampled_read::kernel_working_type(source_type, buffer_type, resampling)
-            }
-            .filter(|&dtype| dtype != source_type);
             let data = if mask_band {
                 RasterData::U8(source.read_resampled_masks_in(&read, WindowSampling::Fractional, Some(integer))?)
             } else {
-                source.read_vrt_source(&read, integer, working_type)?
+                source.read_vrt_source(&read, integer, crate::resampled_read::kernel_buffer_type(source_type, buffer_type))?
             };
             let mask = if use_mask && nodata.is_none() {
                 Some(source.read_resampled_masks_in(&read, WindowSampling::Fractional, Some(integer))?)
@@ -3087,7 +3110,7 @@ impl Drop for ReadDepth {
 pub(crate) fn resolve_reference(base: &str, name: &str, relative: bool) -> String {
     if let Ok(Some((prefix, file, suffix))) = subdataset_parts(name) {
         let file = resolve_reference(base, file, relative);
-        return format!("{prefix}\"{file}\"{suffix}");
+        return format_subdataset(prefix, &file, suffix);
     }
     if relative { crate::stac::resolve_href(base, name) } else { name.to_string() }
 }
