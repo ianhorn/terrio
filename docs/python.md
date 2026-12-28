@@ -1260,7 +1260,7 @@ one, `with_raster` and `with_eo` those of rasters, and `with_pointcloud` a point
 dimensions and statistics. Every pixel, or with `with_pointcloud` every point, is read for statistics
 (`stats="exact"`, recommended for DEMs); `stats="sample"` estimates those of a raster from a small
 overview, enough for imagery, and `stats="none"` reads only the header. See the options and defaults of
-[`terrio stac-raster`](cli.md#stac-raster) and [`terrio stac-pointcloud`](cli.md#stac-pointcloud).
+[`terrio stac raster`](cli.md#stac-raster) and [`terrio stac pointcloud`](cli.md#stac-pointcloud).
 
 ```python
 report = terrio.validate_stac(item)  # or a path or URL
@@ -1269,7 +1269,7 @@ terrio.validate_stac("https://example.com/stac/collections/dem/items/a", check_l
 ```
 
 `validate_stac` checks an item, collection, catalog or list of them against the schemas of STAC and its
-extensions, as [`terrio stac-validate`](cli.md#stac-validate) does. An invalid document does not raise.
+extensions, as [`terrio stac validate`](cli.md#stac-validate) does. An invalid document does not raise.
 
 ## COG validation
 

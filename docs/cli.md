@@ -103,9 +103,7 @@ Every command, in alphabetical order. `terrio --help` prints this list, and
 | [`sort`](#vector-geometry-commands) | Sort features spatially |
 | [`spatial-join`](#spatial-join) | Join the fields of another layer by location |
 | [`sql`](#sql) | Query vector layers with read-only SQL |
-| [`stac-pointcloud`](#stac-pointcloud) | Create the STAC Item of a point cloud |
-| [`stac-raster`](#stac-raster) | Create the STAC Item of a raster (like rio stac) |
-| [`stac-validate`](#stac-validate) | Validate STAC items, collections and catalogs |
+| [`stac`](#stac) | Create and validate STAC metadata |
 | [`swap-xy`](#vector-geometry-commands) | Swap the X and Y coordinates of every geometry |
 | [`tile`](#separate-file-raster-tiles) | Generate separate XYZ/TMS raster tiles in a directory |
 | [`translate`](#translate) | Subset, resize, rescale or change the type of a raster |
@@ -126,7 +124,7 @@ Every command, in alphabetical order. `terrio --help` prints this list, and
 | [`xyz`](#xyz) | Write raster pixels as XYZ text (like gdal2xyz.py) |
 | [`zonal-stats`](#zonal-stats) | Compute per-polygon statistics of raster bands |
 
-`filter`, `lineref`, `vpc` and `vsi` have subcommands: run `terrio filter --help` to list them.
+`filter`, `lineref`, `stac`, `vpc` and `vsi` have subcommands: run `terrio filter --help` to list them.
 
 The rest of this page groups the commands by what they work on: inspecting data, moving
 datasets, rasters, vectors, multidimensional arrays and point clouds, then automation.
@@ -480,16 +478,21 @@ per band on the Landsat fixture, while direct GDAL mask reads and Terrio both co
 identical cases, three within the documented numeric tolerances, and this one
 mask-report difference.
 
-## stac-pointcloud
+## stac
+
+`terrio stac` creates the [STAC](https://stacspec.org) 1.1 Items of [rasters](#stac-raster) and
+[point clouds](#stac-pointcloud), and [validates](#stac-validate) items, collections and catalogs.
+
+### stac pointcloud
 
 ```sh
-terrio stac-pointcloud tile.copc.laz                                  # print it
-terrio stac-pointcloud tile.laz -o items/tile.json --with-pointcloud --with-proj   # beside the data
-terrio stac-pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
+terrio stac pointcloud tile.copc.laz                                  # print it
+terrio stac pointcloud tile.laz -o items/tile.json --with-pointcloud --with-proj   # beside the data
+terrio stac pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
   --collection lidar --collection-url ../collection.json
 ```
 
-`stac-pointcloud` creates the [STAC](https://stacspec.org) 1.1 Item of one point cloud (LAS, LAZ,
+`stac pointcloud` creates the [STAC](https://stacspec.org) 1.1 Item of one point cloud (LAS, LAZ,
 COPC, EPT, PLY or E57): its footprint in longitude and latitude, its date and its link, from the
 header. A remote LAS or LAZ file that is not COPC is downloaded whole. Two options add extensions:
 
@@ -508,21 +511,21 @@ extension and reads only the header.
   creation date, which is that of the file and not always of the survey.
 - The geometry and `bbox` are those of the horizontal bounds. A compound CRS without a code is written
   as `proj:projjson`, vertical CRS included.
-- The other options are those of [`stac-raster`](#stac-raster).
+- The other options are those of [`stac raster`](#stac-raster).
 
-## stac-raster
+### stac raster
 
 ```sh
-terrio stac-raster scene.tif --datetime 2024-06-01T10:30:00Z          # print it
-terrio stac-raster ortho.tif --datetime 2024-02-15 --start-datetime 2024-01-01 --end-datetime 2024-03-31
-terrio stac-raster scene.tif --with-proj --with-raster --with-eo       # with extensions
-terrio stac-raster dem.tif -o items/dem.json --stats exact             # beside the data: a DEM
-terrio stac-raster ortho.tif -o items/ortho.json --stats sample        # imagery
-terrio stac-raster s3://bucket/cog.tif --datetime 2024-06-01/2024-06-30 \
+terrio stac raster scene.tif --datetime 2024-06-01T10:30:00Z          # print it
+terrio stac raster ortho.tif --datetime 2024-02-15 --start-datetime 2024-01-01 --end-datetime 2024-03-31
+terrio stac raster scene.tif --with-proj --with-raster --with-eo       # with extensions
+terrio stac raster dem.tif -o items/dem.json --stats exact             # beside the data: a DEM
+terrio stac raster ortho.tif -o items/ortho.json --stats sample        # imagery
+terrio stac raster s3://bucket/cog.tif --datetime 2024-06-01/2024-06-30 \
   --collection sentinel --collection-url ../collection.json --property platform=s2a
 ```
 
-`stac-raster` creates the [STAC](https://stacspec.org) 1.1 Item of a raster, as `rio stac` does: its
+`stac raster` creates the [STAC](https://stacspec.org) 1.1 Item of a raster, as `rio stac` does: its
 footprint in longitude and latitude, its date, and one asset with its `bands` (data type, nodata, unit
 and statistics, which are part of STAC itself). Its extensions are off by default:
 
@@ -568,23 +571,24 @@ A footprint that crosses the antimeridian is a MultiPolygon cut there, and one a
 it. A raster without a CRS or geotransform (one with only ground control points included) gets a null
 geometry and a warning, where `rio stac` gives the whole world. Histograms are not written.
 
-## stac-validate
+### stac validate
 
 ```sh
-terrio stac-validate item.json
-terrio stac-validate items/*.json --check-links
-terrio stac-validate "https://example.com/stac/search?collections=dem&limit=100" --json
+terrio stac validate item.json
+terrio stac validate items/*.json --check-links
+terrio stac validate "https://example.com/stac/search?collections=dem&limit=100" --json
 ```
 
-`stac-validate` checks [STAC](https://stacspec.org) items, collections and catalogs, and lists of them
+`stac validate` checks [STAC](https://stacspec.org) items, collections and catalogs, and lists of them
 (a FeatureCollection of items, such as search results, or the collections of an API), against the JSON
 Schemas of their STAC version and of each extension in their `stac_extensions`. Each error says where it
 is, as `features[3].properties.datetime`. The exit status is 1 when a document is not valid or cannot
 be read.
 
-- The schemas of STAC 1.0.0 and 1.1.0 and of the extensions that `stac-raster` and `stac-pointcloud`
+- The schemas of STAC 1.0.0 and 1.1.0 and of the extensions that `stac raster` and `stac pointcloud`
   write (projection, raster, EO and pointcloud 2.0.0) are part of terrio, so their items are validated
   offline. Others are downloaded from the URL that the document declares; one that cannot be is an error.
+- Inputs can have wildcards or be listed in a file, `@items.txt`, as for [`warp`](#warp).
 - `--check-links` also checks that each asset and link exists, local or remote, from one byte of it.
   A remote document's assets that would be read with your credentials are left unchecked, with a warning,
   unless `TERRIO_STAC_ALLOW_CREDENTIALED_ASSETS=YES`.

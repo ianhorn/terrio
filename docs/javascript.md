@@ -872,10 +872,10 @@ is currently available through the CLI; JSON serialization flags apply to CLI ou
 STAC 1.1 Item of an open raster at that location. Options: `id`, `datetime`,
 `startDatetime`, `endDatetime`, `collection`, `collectionUrl`, `properties`, `withProj`, `withRaster`,
 `withEo`, `extensions`, `assetName`, `assetMediaType`, `assetRoles`, `stats`, `densifyGeom` and
-`geomPrecision`, as for [`terrio stac-raster`](cli.md#stac-raster). A COG's media type is given only as
+`geomPrecision`, as for [`terrio stac raster`](cli.md#stac-raster). A COG's media type is given only as
 that of a GeoTIFF: set `assetMediaType` for the `cloud-optimized` profile.
 `openPoints(bytes, name).stacItem(location, options)` returns the item of a point cloud, as
-[`terrio stac-pointcloud`](cli.md#stac-pointcloud) does, with `withPointcloud` in place of `withRaster` and
+[`terrio stac pointcloud`](cli.md#stac-pointcloud) does, with `withPointcloud` in place of `withRaster` and
 `withEo`.
 
 `validateCog(bytes, {profile: "gdal", fullCheck: true})` checks uploaded TIFF

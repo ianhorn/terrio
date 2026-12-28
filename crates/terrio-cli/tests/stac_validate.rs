@@ -1,4 +1,4 @@
-//! `terrio stac-validate`: what it accepts, and where it says a document is wrong.
+//! `terrio stac validate`: what it accepts, and where it says a document is wrong.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -11,7 +11,7 @@ fn run(dir: &Path, args: &[&str]) -> Output {
 /// The report of one document, whose exit status has to agree with it.
 fn report(dir: &Path, document: &Value, options: &[&str]) -> Value {
     std::fs::write(dir.join("x.json"), document.to_string()).unwrap();
-    let out = run(dir, &[&["stac-validate", "x.json", "--json"], options].concat());
+    let out = run(dir, &[&["stac", "validate", "x.json", "--json"], options].concat());
     let mut reports: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     assert_eq!((reports.len(), out.status.success()), (1, reports[0]["valid"] == true), "{reports:?}");
     reports.remove(0)
@@ -27,7 +27,7 @@ fn assert_error(report: &Value, expected: &str) {
     assert!(errors(report).iter().any(|e| e.contains(expected)), "{expected}: {:?}", errors(report));
 }
 
-/// The item that `terrio stac-raster` writes of a raster, with every extension.
+/// The item that `terrio stac raster` writes of a raster, with every extension.
 fn item(dir: &Path) -> Value {
     let cfg = terrio::RasterConfig { cols: 8, rows: 4, data_type: terrio::DataType::U8, ..Default::default() };
     let mut ds = terrio::RasterDataset::new(terrio::Raster::from_data(cfg, vec![7.0; 32]).unwrap(), false);
@@ -36,7 +36,7 @@ fn item(dir: &Path) -> Value {
     ds.band_metadata =
         vec![terrio::BandMetadata { scale: Some(0.5), offset: Some(1.0), color_interp: Some("Red".into()), ..Default::default() }];
     terrio::write_raster_dataset(&ds, dir.join("a.tif").to_str().unwrap(), &Default::default()).unwrap();
-    let args = ["stac-raster", "a.tif", "-d", "2024-06-01", "--with-proj", "--with-raster", "--with-eo"];
+    let args = ["stac", "raster", "a.tif", "-d", "2024-06-01", "--with-proj", "--with-raster", "--with-eo"];
     let out = run(dir, &args);
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
 }
@@ -67,7 +67,7 @@ fn items_that_terrio_writes_are_valid() {
     let cloud = from_dimensions(dims, terrio::crs::SpatialRef::from_epsg(32617).unwrap());
     write_points(&cloud, d.join("p.laz").to_str().unwrap(), &Default::default()).unwrap();
     let interval = ["-d", "2024-02-01", "--start-datetime", "2024-01-01", "--end-datetime", "2024-03-01"];
-    let out = run(d, &[&["stac-pointcloud", "p.laz", "--with-pointcloud", "--with-proj"], &interval[..]].concat());
+    let out = run(d, &[&["stac", "pointcloud", "p.laz", "--with-pointcloud", "--with-proj"], &interval[..]].concat());
     let points: Value = serde_json::from_slice(&out.stdout).unwrap();
     let r = report(d, &points, &[]);
     assert_eq!((errors(&r), r["schemas"].as_array().unwrap().len()), (vec![], 3));
@@ -172,7 +172,7 @@ fn several_inputs_and_wildcards() {
     std::fs::write(d.join("items/a.json"), good.to_string()).unwrap();
     std::fs::write(d.join("items/b.json"), edited(&good, |v| v["id"] = json!(1)).to_string()).unwrap();
     std::fs::write(d.join("items/c.txt"), "{").unwrap();
-    let out = run(d, &["stac-validate", "items/*.json", "missing.json", "items/c.txt"]);
+    let out = run(d, &["stac", "validate", "items/*.json", "missing.json", "items/c.txt"]);
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1));
     for expected in
@@ -180,9 +180,9 @@ fn several_inputs_and_wildcards() {
     {
         assert!(text.contains(expected), "{expected}: {text}");
     }
-    let out = run(d, &["stac-validate", "items/*.geojson"]);
-    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no file matches"));
+    let out = run(d, &["stac", "validate", "items/*.geojson"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("*.geojson"));
     std::fs::write(d.join("plain.json"), "{\"type\": \"Topology\"}").unwrap();
-    let out = run(d, &["stac-validate", "plain.json"]);
+    let out = run(d, &["stac", "validate", "plain.json"]);
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains("is not an item, collection or catalog"));
 }

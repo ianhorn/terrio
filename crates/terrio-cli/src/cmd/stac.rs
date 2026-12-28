@@ -3,14 +3,50 @@
 //     rio_stac/scripts/cli.py
 // No code is translated from these sources.
 
-//! `terrio stac-raster` and `terrio stac-pointcloud`: the STAC Item of a raster, as `rio stac`
-//! creates it, and of a point cloud.
+//! `terrio stac`: the STAC Item of a raster, as `rio stac` creates it, and of a point cloud, and the
+//! validation of STAC documents (`stac_validate.rs`).
 
 use serde_json::Value;
 use terrio::stac_item::{
     ItemStatistics, StacItemOptions, create_stac_pointcloud, create_stac_raster, write_stac_pointcloud, write_stac_raster,
 };
 use terrio::{Error, Result};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Subcommand)]
+#[command(next_display_order = None)]
+enum Command {
+    /// Create the STAC Item of a point cloud.
+    ///
+    /// Describes its footprint and date in STAC 1.1, from its header. `--with-pointcloud` adds the
+    /// point count, dimensions and statistics, `--with-proj` the CRS. Prints the item, or writes it with `-o`.
+    #[command(name = "pointcloud")]
+    PointCloud(PointCloudArgs),
+    /// Create the STAC Item of a raster (like rio stac).
+    ///
+    /// Describes its footprint, date and bands, with their statistics, in STAC 1.1. `--with-proj`, `--with-raster` and `--with-eo` add extensions.
+    /// `--stats sample` estimates them from a small part of the pixels, `--stats none` reads only the header. Prints the item, or writes it with `-o`.
+    Raster(RasterArgs),
+    /// Validate STAC items, collections and catalogs.
+    ///
+    /// Validates each document, and each member of a list such as API search results, against the
+    /// JSON Schemas of its STAC version and of the extensions it declares; `--check-links` also
+    /// checks that its assets exist. The exit status is 1 when one is not valid.
+    Validate(super::stac_validate::Args),
+}
+
+pub fn run(a: Args) -> Result<()> {
+    match a.command {
+        Command::PointCloud(a) => run_pointcloud(a),
+        Command::Raster(a) => run_raster(a),
+        Command::Validate(a) => super::stac_validate::run(a),
+    }
+}
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum RasterStats {
@@ -52,7 +88,7 @@ impl From<PointStats> for ItemStatistics {
 }
 
 #[derive(clap::Args)]
-pub struct RasterArgs {
+struct RasterArgs {
     /// The raster to describe: a path, URL or cloud object.
     input: String,
     /// When the data were acquired: a date-time, a date, or START/END; UTC without an offset. By
@@ -73,7 +109,7 @@ pub struct RasterArgs {
 }
 
 #[derive(clap::Args)]
-pub struct PointCloudArgs {
+struct PointCloudArgs {
     /// The point cloud (LAS, LAZ, COPC, EPT, PLY, E57) to describe: a path, URL or cloud object.
     input: String,
     /// When the data were acquired: a date-time, a date, or START/END; UTC without an offset. By
@@ -151,19 +187,19 @@ struct ItemArgs {
 type Create = fn(&str, &StacItemOptions) -> Result<Value>;
 type Write = fn(&str, &str, &StacItemOptions) -> Result<Value>;
 
-pub fn run_raster(a: RasterArgs) -> Result<()> {
+fn run_raster(a: RasterArgs) -> Result<()> {
     let options =
         StacItemOptions { datetime: a.datetime, statistics: a.stats.into(), raster: a.with_raster, eo: a.with_eo, ..Default::default() };
-    run(&a.input, options, a.item, create_stac_raster, write_stac_raster)
+    create_item(&a.input, options, a.item, create_stac_raster, write_stac_raster)
 }
 
-pub fn run_pointcloud(a: PointCloudArgs) -> Result<()> {
+fn run_pointcloud(a: PointCloudArgs) -> Result<()> {
     let options = StacItemOptions { datetime: a.datetime, statistics: a.stats.into(), pointcloud: a.with_pointcloud, ..Default::default() };
-    run(&a.input, options, a.item, create_stac_pointcloud, write_stac_pointcloud)
+    create_item(&a.input, options, a.item, create_stac_pointcloud, write_stac_pointcloud)
 }
 
 /// Creates or writes the item with the options of its kind of data, `kind`, and those of any item.
-fn run(input: &str, kind: StacItemOptions, a: ItemArgs, create: Create, write: Write) -> Result<()> {
+fn create_item(input: &str, kind: StacItemOptions, a: ItemArgs, create: Create, write: Write) -> Result<()> {
     let mut properties = serde_json::Map::new();
     for property in &a.properties {
         let (name, value) = property

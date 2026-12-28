@@ -164,23 +164,11 @@ enum Command {
     /// validate_cloud_optimized_geotiff.py): only headers and chunk offsets are read. The exit
     /// status is 1 when the file is not a valid COG.
     ValidateCog(cmd::validate_cog::Args),
-    /// Create the STAC Item of a point cloud.
+    /// Create and validate STAC metadata.
     ///
-    /// Describes its footprint and date in STAC 1.1, from its header. `--with-pointcloud` adds the
-    /// point count, dimensions and statistics, `--with-proj` the CRS. Prints the item, or writes it with `-o`.
-    #[command(name = "stac-pointcloud")]
-    StacPointCloud(cmd::stac::PointCloudArgs),
-    /// Create the STAC Item of a raster (like rio stac).
-    ///
-    /// Describes its footprint, date and bands, with their statistics, in STAC 1.1. `--with-proj`, `--with-raster` and `--with-eo` add extensions.
-    /// `--stats sample` estimates them from a small part of the pixels, `--stats none` reads only the header. Prints the item, or writes it with `-o`.
-    StacRaster(cmd::stac::RasterArgs),
-    /// Validate STAC items, collections and catalogs.
-    ///
-    /// Validates each document, and each member of a list such as API search results, against the
-    /// JSON Schemas of its STAC version and of the extensions it declares; `--check-links` also
-    /// checks that its assets exist. The exit status is 1 when one is not valid.
-    StacValidate(cmd::stac_validate::Args),
+    /// Creates the STAC Items of rasters (like rio stac) and point clouds, and validates items,
+    /// collections and catalogs.
+    Stac(cmd::stac::Args),
     /// Write raster pixels as XYZ text (like gdal2xyz.py).
     ///
     /// Writes one line of coordinates and band values per pixel.
@@ -643,9 +631,7 @@ fn run_on_this_thread(args: Vec<OsString>, terrio: Option<Vec<OsString>>, on_thr
         Command::Compare(a) => cmd::compare::run(a),
         Command::PixelInfo(a) => cmd::pixel_info::run(a),
         Command::ValidateCog(a) => cmd::validate_cog::run(a),
-        Command::StacPointCloud(a) => cmd::stac::run_pointcloud(a),
-        Command::StacRaster(a) => cmd::stac::run_raster(a),
-        Command::StacValidate(a) => cmd::stac_validate::run(a),
+        Command::Stac(a) => cmd::stac::run(a),
         Command::Xyz(a) => cmd::xyz::run(a),
         Command::Sample(a) => cmd::processing::sample(a),
         Command::Contour(a) => cmd::processing::contour(a),

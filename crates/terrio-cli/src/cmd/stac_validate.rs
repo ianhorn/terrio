@@ -1,4 +1,4 @@
-//! `terrio stac-validate` (also exposed automatically as an MCP tool).
+//! `terrio stac validate`.
 
 use terrio::stac_validate::{StacIssue, StacValidation, StacValidationOptions, shown_location, validate_stac};
 use terrio::{Error, Result};
@@ -6,7 +6,8 @@ use terrio::{Error, Result};
 #[derive(clap::Args)]
 pub struct Args {
     /// The STAC items, collections, catalogs or lists of them (such as API search results) to
-    /// validate: paths, URLs or cloud objects. A local file name can have the wildcards * and ?.
+    /// validate: paths, URLs or cloud objects. A local file name can have the wildcards * and ?, and
+    /// @FILE reads the inputs from a text file, one per line.
     #[arg(required = true)]
     inputs: Vec<String>,
     /// Also check that the assets and links exist, reading one byte of each remote file.
@@ -20,10 +21,7 @@ pub struct Args {
 
 pub fn run(a: Args) -> Result<()> {
     let options = StacValidationOptions { check_links: a.check_links };
-    let mut inputs = Vec::new();
-    for input in &a.inputs {
-        inputs.extend(expand(input)?);
-    }
+    let inputs = super::expand_file_lists(&a.inputs)?;
     let mut reports = Vec::new();
     let mut valid = 0;
     for input in &inputs {
@@ -67,68 +65,4 @@ fn print(input: &str, report: &StacValidation) {
     };
     report.errors.iter().for_each(|e| line("", e));
     report.warnings.iter().for_each(|w| line("warning: ", w));
-}
-
-/// The files that a local name with wildcards in its last part matches, as shells other than
-/// PowerShell and cmd expand it; any other name as it is.
-fn expand(input: &str) -> Result<Vec<String>> {
-    let path = std::path::Path::new(input);
-    let Some(pattern) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.contains(['*', '?'])) else {
-        return Ok(vec![input.to_string()]);
-    };
-    if input.contains("://") || input.starts_with("/vsi") || path.exists() {
-        return Ok(vec![input.to_string()]);
-    }
-    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(folder.unwrap_or(std::path::Path::new(".")))? {
-        let name = entry?.file_name();
-        if name.to_str().is_some_and(|name| matches(pattern, name)) {
-            found.push(folder.map_or_else(|| name.clone().into(), |f| f.join(&name)).to_string_lossy().into_owned());
-        }
-    }
-    if found.is_empty() {
-        return Err(Error::InvalidArgument(format!("no file matches '{input}'")));
-    }
-    found.sort();
-    Ok(found)
-}
-
-/// Whether `name` matches a `pattern` of `*` (any text) and `?` (any character).
-fn matches(pattern: &str, name: &str) -> bool {
-    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
-    let (mut p, mut n, mut star) = (0, 0, None);
-    while n < name.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, n));
-                p += 1;
-            }
-            Some(c) if *c == '?' || *c == name[n] => (p, n) = (p + 1, n + 1),
-            // Let the last `*` take one more character.
-            _ => match star {
-                Some((at, from)) => {
-                    star = Some((at, from + 1));
-                    (p, n) = (at + 1, from + 1);
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::matches;
-
-    #[test]
-    fn wildcards_match_whole_names() {
-        for (pattern, name) in [("*.json", "a.json"), ("a?c*", "abc"), ("*a*b", "xaab"), ("*", ""), ("N1*_?.json", "N170_1.json")] {
-            assert!(matches(pattern, name), "{pattern} {name}");
-        }
-        for (pattern, name) in [("*.json", "a.json.bak"), ("a?c", "ac"), ("*a*b", "xaba"), ("a", "ab")] {
-            assert!(!matches(pattern, name), "{pattern} {name}");
-        }
-    }
 }

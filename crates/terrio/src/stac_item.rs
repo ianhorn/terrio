@@ -158,7 +158,7 @@ pub fn create_stac_raster(path: &str, options: &StacItemOptions) -> Result<Value
     #[cfg(feature = "pointcloud")]
     if crate::pointcloud::is_point_cloud_path(path) {
         let shown = redact_diagnostic_location(path);
-        return Err(Error::InvalidArgument(format!("'{shown}' is a point cloud, not a raster: use stac-pointcloud")));
+        return Err(Error::InvalidArgument(format!("'{shown}' is a point cloud, not a raster: use 'stac pointcloud'")));
     }
     let mut raster = LazyRaster::open(path)?;
     let mut options = options.clone();
@@ -176,7 +176,7 @@ pub fn create_stac_pointcloud(path: &str, options: &StacItemOptions) -> Result<V
     if !crate::pointcloud::is_point_cloud_path(path) {
         let shown = redact_diagnostic_location(path);
         return Err(Error::InvalidArgument(format!(
-            "'{shown}' is not named as a point cloud (.las, .laz, .ply, .e57 or ept.json): use stac-raster for a raster"
+            "'{shown}' is not named as a point cloud (.las, .laz, .ply, .e57 or ept.json): use 'stac raster' for a raster"
         )));
     }
     point_cloud_stac_item(&mut crate::pointcloud::open_points(path)?, path, options)

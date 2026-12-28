@@ -324,12 +324,12 @@ assert!(v.is_valid, "{:?}", v.errors);
 (`serde_json::Value`), and `create_stac_pointcloud` a point cloud; `write_stac_raster` and
 `write_stac_pointcloud` also write it. `stac_item` takes an open `LazyRaster`, `point_cloud_stac_item`
 an open `PointCloudReader`. The options' `projection`, `raster`, `eo` and `pointcloud` add those
-extensions, which are off by default. See [`terrio stac-raster`](cli.md#stac-raster) and
-[`terrio stac-pointcloud`](cli.md#stac-pointcloud).
+extensions, which are off by default. See [`terrio stac raster`](cli.md#stac-raster) and
+[`terrio stac pointcloud`](cli.md#stac-pointcloud).
 
 With the `stac-validate` feature (on by default), `terrio::stac_validate::validate_stac(path, &options)`
 checks a STAC document against its JSON Schemas, and `validate_stac_document` one in memory, as
-[`terrio stac-validate`](cli.md#stac-validate) does. It is not in the npm package.
+[`terrio stac validate`](cli.md#stac-validate) does. It is not in the npm package.
 
 ### Floating-point windows
 

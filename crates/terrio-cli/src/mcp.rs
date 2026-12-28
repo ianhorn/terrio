@@ -787,11 +787,10 @@ mod tests {
                 "list-crs",
                 "mdinfo",
                 "mdread",
-                "stac-validate",
                 "validate-cog",
             ]
         );
-        for grouped in ["vsi", "lineref"] {
+        for grouped in ["vsi", "lineref", "stac"] {
             let tool = tools.iter().find(|t| t["name"] == grouped).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"], false);
             assert_eq!(tool["annotations"]["idempotentHint"], false);

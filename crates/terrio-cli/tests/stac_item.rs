@@ -1,4 +1,4 @@
-//! `terrio stac-raster` and `terrio stac-pointcloud`: the items they write, and what terrio reads back from them.
+//! `terrio stac raster` and `terrio stac pointcloud`: the items they write, and what terrio reads back from them.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -17,25 +17,25 @@ fn ok(dir: &Path, args: &[&str]) -> String {
 
 /// The item that a command prints.
 fn printed(dir: &Path, command: &str, args: &[&str]) -> Value {
-    serde_json::from_str(&ok(dir, &[&[command], args].concat())).unwrap()
+    serde_json::from_str(&ok(dir, &[&["stac", command], args].concat())).unwrap()
 }
 
 fn refused(dir: &Path, command: &str, args: &[&str], message: &str) {
-    let out = run(dir, &[&[command], args].concat());
+    let out = run(dir, &[&["stac", command], args].concat());
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(!out.status.success() && err.contains(message), "{args:?}: {err}");
 }
 
 fn item(dir: &Path, args: &[&str]) -> Value {
-    printed(dir, "stac-raster", args)
+    printed(dir, "raster", args)
 }
 
 fn fails(dir: &Path, args: &[&str], message: &str) {
-    refused(dir, "stac-raster", args, message);
+    refused(dir, "raster", args, message);
 }
 
 fn points_item(dir: &Path, args: &[&str]) -> Value {
-    printed(dir, "stac-pointcloud", args)
+    printed(dir, "pointcloud", args)
 }
 
 /// A `cols` x `rows` Byte raster of 0, 1, 2... in `epsg`, with nodata 0.
@@ -247,7 +247,7 @@ fn written_items_link_and_open_their_raster() {
     std::fs::create_dir_all(d.join("data")).unwrap();
     std::fs::create_dir_all(d.join("items")).unwrap();
     write(d, "data/a.tif", Some(32611), (16, 8), UTM, |_| {});
-    let args = ["stac-raster", "data/a.tif", WHEN[0], WHEN[1], "--with-proj", "-o", "items/a.json"];
+    let args = ["stac", "raster", "data/a.tif", WHEN[0], WHEN[1], "--with-proj", "-o", "items/a.json"];
     ok(d, &args);
     let v: Value = serde_json::from_slice(&std::fs::read(d.join("items/a.json")).unwrap()).unwrap();
     assert_eq!(v["assets"]["data"]["href"], "./../data/a.tif");
@@ -335,7 +335,7 @@ fn sampled_statistics_read_an_overview_or_some_blocks() {
     write(d, "small.tif", Some(32611), (16, 8), UTM, |_| {});
     assert_eq!(statistics("small.tif", "sample"), statistics("small.tif", "exact"));
     write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
-    refused(d, "stac-pointcloud", &["a.laz", "--stats", "sample"], "possible values: exact, none");
+    refused(d, "pointcloud", &["a.laz", "--stats", "sample"], "possible values: exact, none");
 }
 
 #[test]
@@ -381,8 +381,8 @@ fn describes_point_clouds() {
     let v = points_item(d, &["a.laz", "--with-proj"]);
     assert_eq!((v["stac_extensions"].as_array().unwrap().len(), prefixes(&v)), (1, vec!["proj:".to_string()]));
     points_item(d, &["a.laz", "--stats", "none"]);
-    refused(d, "stac-pointcloud", &["a.laz", "--stats", "exact"], "--with-pointcloud");
-    refused(d, "stac-pointcloud", &["a.laz", "--with-eo"], "unexpected argument");
+    refused(d, "pointcloud", &["a.laz", "--stats", "exact"], "--with-pointcloud");
+    refused(d, "pointcloud", &["a.laz", "--with-eo"], "unexpected argument");
 }
 
 #[test]
@@ -412,12 +412,12 @@ fn point_cloud_items_keep_vertical_crss_and_link_ept_datasets() {
     write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
     ok(d, &["convert", "a.laz", "ept://tiles"]);
     std::fs::create_dir(d.join("items")).unwrap();
-    ok(d, &["stac-pointcloud", "ept://tiles", WHEN[0], WHEN[1], "-o", "items/tiles.json"]);
+    ok(d, &["stac", "pointcloud", "ept://tiles", WHEN[0], WHEN[1], "-o", "items/tiles.json"]);
     let v: Value = serde_json::from_slice(&std::fs::read(d.join("items/tiles.json")).unwrap()).unwrap();
     assert_eq!((&v["id"], &v["assets"]["data"]["href"]), (&json!("tiles"), &json!("./../tiles/ept.json")));
 
     ok(d, &["vpc", "build", "a.laz", "-o", "a.vpc"]);
-    refused(d, "stac-pointcloud", &["a.vpc"], "is itself a collection of STAC items");
+    refused(d, "pointcloud", &["a.vpc"], "is itself a collection of STAC items");
 }
 
 #[test]
@@ -426,6 +426,6 @@ fn each_command_names_the_other_for_its_kind_of_data() {
     let d = dir.path();
     write(d, "a.tif", Some(32611), (4, 4), UTM, |_| {});
     write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
-    refused(d, "stac-raster", &["a.laz"], "use stac-pointcloud");
-    refused(d, "stac-pointcloud", &["a.tif"], "use stac-raster");
+    refused(d, "raster", &["a.laz"], "use 'stac pointcloud'");
+    refused(d, "pointcloud", &["a.tif"], "use 'stac raster'");
 }

@@ -42,18 +42,26 @@ const NEVER_WRITES_OUTPUT: &[&[&str]] = &[
     &["list-crs"],
     &["mdinfo"],
     &["mdread"],
-    &["stac-validate"],
     &["validate-cog"],
     &["vsi", "list"],
     &["vsi", "sozip", "list"],
     &["vsi", "sozip", "validate"],
     &["lineref", "get-coord"],
     &["lineref", "get-pos"],
+    &["stac", "validate"],
 ];
 
 /// Leaf commands (relative to root `terrio`) that optionally write output files or datasets.
-const OPTIONAL_WRITES_OUTPUT: &[&[&str]] =
-    &[&["enhance"], &["export-schema"], &["pipeline"], &["pixel-info"], &["preview"], &["stac-pointcloud"], &["stac-raster"], &["xyz"]];
+const OPTIONAL_WRITES_OUTPUT: &[&[&str]] = &[
+    &["enhance"],
+    &["export-schema"],
+    &["pipeline"],
+    &["pixel-info"],
+    &["preview"],
+    &["stac", "pointcloud"],
+    &["stac", "raster"],
+    &["xyz"],
+];
 
 /// Returns the exposed child subcommands of `command` in sorted order by name.
 fn exposed_children(command: &Command) -> Vec<Command> {
@@ -702,6 +710,8 @@ mod tests {
             (&["vsi"][..], "optional"),
             (&["vsi", "sozip"][..], "optional"),
             (&["lineref"][..], "optional"),
+            (&["stac", "validate"][..], "never"),
+            (&["stac"][..], "optional"),
             (&["filter"][..], "always"),
             (&["vpc"][..], "always"),
         ] {

@@ -508,11 +508,11 @@ Command-group progress:
       `POST` searches and pages (`method=POST`, `next` links with `body`, `merge` and `headers`),
       and Planetary Computer's assets signed with its SAS tokens, mosaics identical to GDAL's
       STACIT on the items pystac-client and `planetary_computer` return.
-    - [x] Items of rasters, as rio-stac creates them, and of point clouds. Done: `terrio stac-raster`
-      and `terrio stac-pointcloud` (Python's `create_stac_raster` and `create_stac_pointcloud`,
+    - [x] Items of rasters, as rio-stac creates them, and of point clouds. Done: `terrio stac raster`
+      and `terrio stac pointcloud` (Python's `create_stac_raster` and `create_stac_pointcloud`,
       JavaScript's `stacItem`) write STAC 1.1 items with statistics, or from the header alone, local or
       remote, and on request the projection, raster, EO and pointcloud extensions.
-    - [x] Validation of STAC documents. Done: `terrio stac-validate` (Python's `validate_stac`)
+    - [x] Validation of STAC documents. Done: `terrio stac validate` (Python's `validate_stac`)
       checks items, collections, catalogs and lists of them against the schemas of their STAC
       version and extensions, and that their links exist.
     - [x] STACTA (tiled assets). Done: STAC items of the tiled-assets extension read as one raster
