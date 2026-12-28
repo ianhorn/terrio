@@ -10,7 +10,7 @@ LICENSE-THIRD-PARTY.md`, from `about.toml`.
 
 ## Overview
 
-- Apache License 2.0 (265)
+- Apache License 2.0 (271)
 - MIT License (89)
 - ISC License (20)
 - BSD 3-Clause "New" or "Revised" License (18)
@@ -485,6 +485,8 @@ Used by:
 - [linux-raw-sys 0.12.1](https://github.com/sunfishcode/linux-raw-sys)
 - [rustix 1.1.6](https://github.com/bytecodealliance/rustix)
 - [wasi 0.11.1+wasi-snapshot-preview1](https://github.com/bytecodealliance/wasi)
+- [wasip2 1.0.4+wasi-0.2.12](https://github.com/bytecodealliance/wasi-rs)
+- [wit-bindgen 0.57.1](https://github.com/bytecodealliance/wit-bindgen)
 
 ```text
 
@@ -2510,7 +2512,7 @@ Used by:
 
 Used by:
 
-- [email_address 0.3.1](https://github.com/johnstonskj/rust-email_address.git)
+- [email_address 0.2.10](https://github.com/johnstonskj/rust-email_address.git)
 - [ureq 3.6.0](https://github.com/algesten/ureq)
 - [zune-core 0.5.5](https://github.com/etemesi254/zune-image)
 - [zune-jpeg 0.5.15](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg)
@@ -4855,7 +4857,7 @@ limitations under the License.
 
 Used by:
 
-- [ahash 0.8.17](https://github.com/tkaitchuck/ahash)
+- [ahash 0.8.12](https://github.com/tkaitchuck/ahash)
 - [assert_matches 1.5.0](https://github.com/murarth/assert_matches)
 - [base64 0.23.1](https://github.com/marshallpierce/rust-base64)
 - [bitflags 1.3.2](https://github.com/bitflags/bitflags)
@@ -4920,12 +4922,14 @@ Used by:
 - [tar 0.4.47](https://github.com/composefs/tar-rs)
 - [tempfile 3.27.0](https://github.com/Stebalien/tempfile)
 - [wasi 0.11.1+wasi-snapshot-preview1](https://github.com/bytecodealliance/wasi)
+- [wasip2 1.0.4+wasi-0.2.12](https://github.com/bytecodealliance/wasi-rs)
 - [wasm-bindgen-futures 0.4.79](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)
 - [wasm-bindgen-macro-support 0.2.129](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support)
 - [wasm-bindgen-macro 0.2.129](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro)
 - [wasm-bindgen-shared 0.2.129](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared)
 - [wasm-bindgen 0.2.129](https://github.com/wasm-bindgen/wasm-bindgen)
 - [web-sys 0.3.106](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys)
+- [wit-bindgen 0.57.1](https://github.com/bytecodealliance/wit-bindgen)
 
 ```text
                               Apache License
@@ -5979,6 +5983,7 @@ APPENDIX: How to apply the Apache License to your work.
 Used by:
 
 - [getrandom 0.2.17](https://github.com/rust-random/getrandom)
+- [getrandom 0.3.4](https://github.com/rust-random/getrandom)
 - [getrandom 0.4.4](https://github.com/rust-random/getrandom)
 
 ```text
@@ -6320,6 +6325,7 @@ Used by:
 - [pyo3-macros 0.29.3](https://github.com/pyo3/pyo3)
 - [pyo3 0.29.3](https://github.com/pyo3/pyo3)
 - [quote 1.0.47](https://github.com/dtolnay/quote)
+- [r-efi 5.3.0](https://github.com/r-efi/r-efi)
 - [r-efi 7.2.0](https://github.com/r-efi/r-efi)
 - [rand 0.10.3](https://github.com/rust-random/rand)
 - [ref-cast-impl 1.0.27](https://github.com/dtolnay/ref-cast)
@@ -8911,8 +8917,8 @@ SOFTWARE.
 
 Used by:
 
-- [jsonschema 0.68.0](https://github.com/Stranger6667/jsonschema)
-- [referencing 0.68.0](https://github.com/Stranger6667/jsonschema)
+- [jsonschema 0.65.0](https://github.com/Stranger6667/jsonschema)
+- [referencing 0.65.0](https://github.com/Stranger6667/jsonschema)
 
 ```text
 MIT License
@@ -9286,9 +9292,9 @@ Used by:
 - [gdal-sys 0.12.0](https://github.com/georust/gdal)
 - [gdal 0.19.0](https://github.com/georust/gdal)
 - [i_key_sort 0.12.0](https://github.com/iShape-Rust/iKeySort)
-- [jsonschema-graph 0.68.0](https://github.com/Stranger6667/jsonschema)
-- [jsonschema-regex 0.68.0](https://github.com/Stranger6667/jsonschema)
-- [jsonschema-value 0.68.0](https://github.com/Stranger6667/jsonschema)
+- [jsonschema-graph 0.65.0](https://github.com/Stranger6667/jsonschema)
+- [jsonschema-regex 0.65.0](https://github.com/Stranger6667/jsonschema)
+- [jsonschema-value 0.65.0](https://github.com/Stranger6667/jsonschema)
 - [libm 0.2.16](https://github.com/rust-lang/compiler-builtins)
 - [uuid-simd 0.8.0](https://github.com/Nugine/simd)
 - [vsimd 0.8.0](https://github.com/Nugine/simd)
@@ -9476,7 +9482,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [fancy-regex 0.21.0](https://github.com/fancy-regex/fancy-regex)
+- [fancy-regex 0.20.2](https://github.com/fancy-regex/fancy-regex)
 
 ```text
 The MIT License
