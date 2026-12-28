@@ -22,7 +22,7 @@
 
 use super::datetime::{format_date, format_datetime, format_duration, format_time, parse_date, parse_datetime};
 use super::geoparquet_arrow::{DecodeGroup, GroupWindows, Prefetcher, SelectRows};
-use super::geoparquet_column_order::ColumnOrderWriter;
+pub(crate) use super::geoparquet_column_order::ColumnOrderWriter;
 use super::geoparquet_stored::StoredColumns;
 use super::geoparquet_zstd::{self, SharedInput};
 use super::parquet_options::{ParquetCompression, ParquetGeoTypes, ParquetGeometryEncoding, ParquetOptions};

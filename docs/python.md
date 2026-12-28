@@ -1252,6 +1252,16 @@ terrio.create_stac_raster("scene.tif", "items/scene.json", with_proj=True, with_
 terrio.create_stac_pointcloud("tile.copc.laz", "items/tile.json", with_pointcloud=True)
 ```
 
+A list of paths makes an ItemCollection, returned and written as its name says: `.geojson`, `.ndjson`,
+`.parquet` ([STAC GeoParquet](cli.md#stac-outputs)) or a folder with a file per item. A dataset that
+cannot be described is left out with a warning.
+
+```python
+dems = sorted(Path("dems").glob("*.tif"))
+items = terrio.create_stac_raster(dems, "dems.parquet", datetime="2026-01-01", with_proj=True)
+print(len(items["features"]))
+```
+
 `create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
 (which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
 `pystac.Item.from_dict(item)` takes it. `datetime` is one time or `"START/END"`; `start_datetime` and

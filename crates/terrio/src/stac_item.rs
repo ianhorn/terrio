@@ -204,20 +204,27 @@ fn write(path: &str, output: &str, options: &StacItemOptions, create: fn(&str, &
     let mut options = options.clone();
     if let Location::Local(input) = Location::parse(&asset_location(path))
         && let Ok(input) = std::fs::canonicalize(&input)
+        && (input == output_path || crate::ops::same_file(&input, &output_path))
     {
-        if input == output_path || crate::ops::same_file(&input, &output_path) {
-            return Err(Error::InvalidArgument(format!("'{shown}': the output would overwrite the input")));
-        }
-        if options.asset_href.is_none() {
-            let folder = output_path.parent().unwrap_or(std::path::Path::new(""));
-            options.asset_href = Some(crate::relative_link::relative(&input, folder));
-        }
+        return Err(Error::InvalidArgument(format!("'{shown}': the output would overwrite the input")));
     }
+    link_from(output_path.parent().unwrap_or(std::path::Path::new("")), path, &mut options);
     let item = create(path, &options)?;
     let mut text = serde_json::to_vec_pretty(&item).map_err(|e| Error::InvalidData(e.to_string()))?;
     text.push(b'\n');
     std::fs::write(&output_path, text)?;
     Ok(item)
+}
+
+/// Links a local dataset relative to `folder`, where its item is written, unless `options` give its
+/// href.
+pub(crate) fn link_from(folder: &std::path::Path, path: &str, options: &mut StacItemOptions) {
+    if options.asset_href.is_none()
+        && let Location::Local(input) = Location::parse(&asset_location(path))
+        && let Ok(input) = std::fs::canonicalize(input)
+    {
+        options.asset_href = Some(crate::relative_link::relative(&input, folder));
+    }
 }
 
 /// Whether a GeoTIFF is a valid COG. The validator also accepts small images in strips, which are
@@ -305,7 +312,7 @@ pub fn point_cloud_stac_item(reader: &mut crate::pointcloud::PointCloudReader, l
 }
 
 /// Refuses options that contradict each other, before anything is read.
-fn check(options: &StacItemOptions) -> Result<()> {
+pub(crate) fn check(options: &StacItemOptions) -> Result<()> {
     for key in ["datetime", "start_datetime", "end_datetime"] {
         if options.properties.contains_key(key) {
             return Err(Error::InvalidArgument(format!(
@@ -405,7 +412,7 @@ fn assemble(described: Described, location: &str, options: &StacItemOptions) -> 
 }
 
 /// The location an asset links: the `ept.json` of an `ept://` name, otherwise `location`.
-fn asset_location(location: &str) -> String {
+pub(crate) fn asset_location(location: &str) -> String {
     match location.strip_prefix("ept://") {
         Some(dataset) if dataset.split(['?', '#']).next().is_some_and(|p| p.ends_with("ept.json")) => dataset.to_string(),
         Some(dataset) => format!("{}/ept.json", dataset.trim_end_matches('/')),
@@ -414,7 +421,7 @@ fn asset_location(location: &str) -> String {
 }
 
 /// A location's file name without its last extension, or the folder's name of an EPT dataset.
-fn file_stem(location: &str) -> String {
+pub(crate) fn file_stem(location: &str) -> String {
     let location = location.strip_prefix(r"\\?\").unwrap_or(location);
     let path = if location.contains("://") { location.split(['?', '#']).next().unwrap_or(location) } else { location };
     if let Some(folder) = path.strip_suffix("ept.json").and_then(|p| p.strip_suffix(['/', '\\'])).filter(|p| !p.is_empty()) {
@@ -481,7 +488,7 @@ pub(crate) fn times(
 
 /// Milliseconds since the Unix epoch of a date, an ISO 8601 date-time or a TIFF `DateTime`
 /// (`YYYY:MM:DD HH:MM:SS`), taken as UTC without an offset. `None` for a time that does not exist.
-fn instant(text: &str) -> Option<i64> {
+pub(crate) fn instant(text: &str) -> Option<i64> {
     let mut text = text.trim().to_string();
     if text.is_ascii() && text.len() >= 10 && text.as_bytes()[4] == b':' && text.as_bytes()[7] == b':' {
         text.replace_range(4..5, "-");

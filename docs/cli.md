@@ -481,7 +481,36 @@ mask-report difference.
 ## stac
 
 `terrio stac` creates the [STAC](https://stacspec.org) 1.1 Items of [rasters](#stac-raster) and
-[point clouds](#stac-pointcloud), and [validates](#stac-validate) items, collections and catalogs.
+[point clouds](#stac-pointcloud), in [several formats](#stac-outputs), and [validates](#stac-validate) items, collections and catalogs.
+
+### STAC outputs
+
+`stac raster` and `stac pointcloud` describe one dataset or many: several paths or URLs, wildcards, or
+a text file of them (`@tiles.txt`). The output's name gives its format, or `--format` does:
+
+| Output | `--format` | What is written |
+| --- | --- | --- |
+| `a.json`, `a.geojson` of one dataset | `item` | The item |
+| `a.json`, `a.geojson` of several | `geojson` | An ItemCollection: all items in one GeoJSON file, for a GIS |
+| `a.ndjson`, `a.jsonl`, `a.geojsonl` | `ndjson` | An item per line, for loading into a STAC API (pgstac) |
+| `a.parquet`, `a.geoparquet` | `parquet` | [STAC GeoParquet](https://github.com/radiantearth/stac-geoparquet-spec) 1.1, for DuckDB, GeoPandas and large catalogs |
+| `items/`, or an existing folder | `folder` | A `.json` file per item, named by its id |
+
+```sh
+terrio stac raster 'dems/*.tif' -o dems.parquet --datetime 2026-01-01 --with-proj
+terrio stac pointcloud @tiles.txt -o tiles.ndjson --with-pointcloud
+terrio stac raster dems/a.tif dems/b.tif -o items/
+```
+
+- Options such as `--datetime` apply to every item; `--id` and `--asset-href` are for one dataset.
+- A dataset that cannot be described does not keep the others from being written: it is listed at the end,
+  and the exit status is 1. Nothing is written when all fail.
+- A wildcard or list makes a collection even when it names one dataset. Without `-o`, the ItemCollection,
+  or with `--format ndjson` its lines, are printed.
+- STAC GeoParquet has a row per item, with its properties as columns, its times as timestamps, and its
+  assets and links as nested columns. An item reads back with the fields that other items have as null.
+  A field with values of several types, such as a `nodata` of `-9999` and `"nan"`, is written as text,
+  with a warning. The STAC Collection is not included in the file.
 
 ### stac pointcloud
 

@@ -116,9 +116,48 @@ fn stac_options<'py>(
     })
 }
 
-/// The path of the file an item is written to.
-fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
-    dst.to_str().ok_or_else(|| invalid("dst is not valid Unicode"))
+/// The item of `src`, or the ItemCollection of a list of them, written to `dst` when it is given. The
+/// datasets of a list that fail are warnings, unless all do.
+fn stac_items<'py>(
+    py: Python<'py>,
+    src: &Bound<'py, PyAny>,
+    dst: Option<std::path::PathBuf>,
+    format: Option<&str>,
+    dataset: terrio::stac_items::StacDataset,
+    options: &terrio::stac_item::StacItemOptions,
+) -> PyResult<Bound<'py, PyAny>> {
+    use terrio::stac_items as si;
+    let several = src.is_instance_of::<pyo3::types::PyList>() || src.is_instance_of::<pyo3::types::PyTuple>();
+    let paths: Vec<std::path::PathBuf> = if several { src.extract()? } else { vec![src.extract()?] };
+    let inputs = paths
+        .into_iter()
+        .map(|p| p.into_os_string().into_string().map_err(|_| invalid("src is not valid Unicode")))
+        .collect::<PyResult<Vec<String>>>()?;
+    let dst = dst.map(|p| p.into_os_string().into_string().map_err(|_| invalid("dst is not valid Unicode"))).transpose()?;
+    if format.is_some() && dst.is_none() {
+        return Err(invalid("format is that of dst: give dst"));
+    }
+    let format = format.map(str::parse).transpose().map_err(crate::to_py)?;
+    let document = with_warnings(py, || {
+        let mut made = match &dst {
+            Some(dst) => {
+                let format = format.map_or_else(|| si::StacItemsFormat::from_output(dst, several), Ok)?;
+                si::write_stac_items(&inputs, dst, dataset, Some(format), true, options)?
+            }
+            None => si::create_stac_items(&inputs, dataset, options)?,
+        };
+        if made.items.is_empty() {
+            return Err(made.failures.swap_remove(0).error);
+        }
+        Ok(made)
+    })?;
+    let failed = document
+        .failures
+        .iter()
+        .map(|f| format!("STAC: no item was created of '{}': {}", terrio::vsi::redact_diagnostic_location(&f.input), f.error));
+    crate::issue_warnings(py, failed.collect())?;
+    let document = if several { document.into_collection() } else { document.items.into_iter().next().unwrap_or_default() };
+    py.import("json")?.call_method1("loads", (document.to_string(),))
 }
 
 /// Creates the STAC 1.1 Item of a point cloud (LAS, LAZ, COPC, EPT, PLY or E57): its footprint in
@@ -126,9 +165,13 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 /// statistics.
 ///
 /// Args:
-///     src: The path or URL of a point cloud.
-///     dst: A local file to write the item to (replaced if it exists). A local `src` path is then
-///         linked relative to it.
+///     src: The path or URL of a point cloud, or a list of them.
+///     dst: A local file or folder to write to (replaced if it exists). A local `src` path is then
+///         linked relative to it. Its name gives the format: `.json` or `.geojson` (an
+///         ItemCollection for a list), `.ndjson`, `.parquet` (STAC GeoParquet), or a folder, existing
+///         or ending with `/`, for a file per item.
+///     format: The format of `dst` instead: `"item"`, `"geojson"`, `"ndjson"`, `"parquet"` or
+///         `"folder"`.
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the GPS times of the points (from a COPC header or the statistics), else the
@@ -153,17 +196,19 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 ///     geom_precision: Decimals to round the footprint's coordinates to.
 ///
 /// Returns:
-///     dict: The item.
+///     dict: The item, or for a list the ItemCollection of its items. A dataset of a list that
+///         cannot be described is left out with a warning.
 ///
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_pointcloud<'py>(
     py: Python<'py>,
-    src: std::path::PathBuf,
+    src: &Bound<'py, PyAny>,
     dst: Option<std::path::PathBuf>,
+    format: Option<&str>,
     id: Option<String>,
     datetime: Option<String>,
     start_datetime: Option<String>,
@@ -182,7 +227,6 @@ fn create_stac_pointcloud<'py>(
     densify_geom: usize,
     geom_precision: Option<u8>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use terrio::stac_item as si;
     let mut options = stac_options(
         py,
         id,
@@ -203,24 +247,21 @@ fn create_stac_pointcloud<'py>(
         geom_precision,
     )?;
     options.pointcloud = with_pointcloud;
-    let src = src.to_str().ok_or_else(|| invalid("src is not valid Unicode"))?;
-    let item = match &dst {
-        Some(dst) => {
-            let dst = stac_output(dst)?;
-            with_warnings(py, || si::write_stac_pointcloud(src, dst, &options))?
-        }
-        None => with_warnings(py, || si::create_stac_pointcloud(src, &options))?,
-    };
-    py.import("json")?.call_method1("loads", (item.to_string(),))
+    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::PointCloud, &options)
 }
 
 /// Creates the STAC 1.1 Item of a raster, as `rio stac` does: its footprint in longitude and
 /// latitude, its date and its bands. With `stats="none"`, only the header is read.
 ///
 /// Args:
-///     src: The path or URL of a raster, or an open `terrio.Raster`, which needs `id` and `asset_href`.
-///     dst: A local file to write the item to (replaced if it exists). A local `src` path is then
-///         linked relative to it.
+///     src: The path or URL of a raster, a list of them, or an open `terrio.Raster`, which needs `id`
+///         and `asset_href`.
+///     dst: A local file or folder to write to (replaced if it exists). A local `src` path is then
+///         linked relative to it. Its name gives the format: `.json` or `.geojson` (an
+///         ItemCollection for a list), `.ndjson`, `.parquet` (STAC GeoParquet), or a folder, existing
+///         or ending with `/`, for a file per item.
+///     format: The format of `dst` instead: `"item"`, `"geojson"`, `"ndjson"`, `"parquet"` or
+///         `"folder"`.
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the raster's `ACQUISITIONDATETIME` or `TIFFTAG_DATETIME`.
@@ -244,17 +285,19 @@ fn create_stac_pointcloud<'py>(
 ///     geom_precision: Decimals to round the footprint's coordinates to.
 ///
 /// Returns:
-///     dict: The item.
+///     dict: The item, or for a list the ItemCollection of its items. A dataset of a list that
+///         cannot be described is left out with a warning.
 ///
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_raster<'py>(
     py: Python<'py>,
     src: &Bound<'py, PyAny>,
     dst: Option<std::path::PathBuf>,
+    format: Option<&str>,
     id: Option<String>,
     datetime: Option<String>,
     start_datetime: Option<String>,
@@ -274,7 +317,6 @@ fn create_stac_raster<'py>(
     densify_geom: usize,
     geom_precision: Option<u8>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use terrio::stac_item as si;
     let mut options = stac_options(
         py,
         id,
@@ -296,19 +338,15 @@ fn create_stac_raster<'py>(
     )?;
     options.raster = with_raster;
     options.eo = with_eo;
-    let item = match (raster_path(src)?, &dst) {
-        (Some(path), Some(dst)) => {
-            let dst = stac_output(dst)?;
-            with_warnings(py, || si::write_stac_raster(&path, dst, &options))?
+    if let Ok(raster) = src.cast::<PyRaster>() {
+        if dst.is_some() {
+            return Err(invalid("writing a STAC item to dst needs the path of the raster, not a terrio.Raster"));
         }
-        (Some(path), None) => with_warnings(py, || si::create_stac_raster(&path, &options))?,
-        (None, Some(_)) => return Err(invalid("writing a STAC item to dst needs the path of the raster, not a terrio.Raster")),
-        (None, None) => {
-            let mut raster = src.cast::<PyRaster>()?.borrow_mut().inner.shared();
-            with_warnings(py, || si::stac_item(&mut raster, "", &options))?
-        }
-    };
-    py.import("json")?.call_method1("loads", (item.to_string(),))
+        let mut raster = raster.borrow_mut().inner.shared();
+        let item = with_warnings(py, || terrio::stac_item::stac_item(&mut raster, "", &options))?;
+        return py.import("json")?.call_method1("loads", (item.to_string(),));
+    }
+    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::Raster, &options)
 }
 
 /// Validates a STAC item, collection or catalog, or a list of them such as API search results,

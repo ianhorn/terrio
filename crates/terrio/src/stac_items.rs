@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Qiusheng Wu and Terrio contributors
+// SPDX-License-Identifier: MIT
+
+//! The STAC Items of several datasets at once ([`create_stac_items`]), written to one file or a
+//! folder ([`write_stac_items`]): a GeoJSON ItemCollection, newline-delimited JSON, STAC GeoParquet
+//! or an item per file. [`crate::stac_item`] describes each.
+
+use crate::stac_item::{ItemStatistics, StacItemOptions, asset_location, check, create_stac_raster, file_stem, link_from};
+use crate::vfs::Location;
+use crate::vsi::redact_diagnostic_location;
+use crate::{Error, Result};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// The datasets read at the same time when only their headers, or a sample, are.
+const READ_AT_ONCE: usize = 8;
+
+/// The kind of the datasets described.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StacDataset {
+    /// Rasters, as [`create_stac_raster`] describes them.
+    Raster,
+    /// Point clouds, as `create_stac_pointcloud` describes them.
+    #[cfg(feature = "pointcloud")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pointcloud")))]
+    PointCloud,
+}
+
+impl StacDataset {
+    /// Creates the item of the dataset at `path`.
+    pub fn create(self, path: &str, options: &StacItemOptions) -> Result<Value> {
+        match self {
+            Self::Raster => create_stac_raster(path, options),
+            #[cfg(feature = "pointcloud")]
+            Self::PointCloud => crate::stac_item::create_stac_pointcloud(path, options),
+        }
+    }
+
+    /// How many are read at once: one when it is read whole, which already uses every core.
+    fn at_once(self, options: &StacItemOptions) -> usize {
+        let whole = options.statistics == ItemStatistics::Exact;
+        match self {
+            Self::Raster if whole => 1,
+            Self::Raster => READ_AT_ONCE,
+            #[cfg(feature = "pointcloud")]
+            Self::PointCloud if whole && options.pointcloud => 1,
+            // A remote LAS or LAZ file that is not COPC is held whole.
+            #[cfg(feature = "pointcloud")]
+            Self::PointCloud => READ_AT_ONCE / 2,
+        }
+    }
+}
+
+/// How items are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StacItemsFormat {
+    /// One item, as a JSON file.
+    Item,
+    /// An ItemCollection: a GeoJSON FeatureCollection of the items.
+    GeoJson,
+    /// Newline-delimited JSON: an item per line, as pgstac loads them.
+    NdJson,
+    /// STAC GeoParquet 1.1: a row per item, with nested assets and links.
+    GeoParquet,
+    /// A folder with a JSON file per item, named by its id.
+    Folder,
+}
+
+impl StacItemsFormat {
+    /// The format an output's name stands for. A `.json` or `.geojson` file is an ItemCollection for
+    /// `several` items, and otherwise the item itself.
+    pub fn from_output(output: &str, several: bool) -> Result<Self> {
+        if output.ends_with('/') || (cfg!(windows) && output.ends_with('\\')) || Path::new(output).is_dir() {
+            return Ok(Self::Folder);
+        }
+        let extension = Path::new(output).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        Ok(match extension.as_str() {
+            "parquet" | "geoparquet" => Self::GeoParquet,
+            "ndjson" | "jsonl" | "geojsonl" => Self::NdJson,
+            _ if !several => Self::Item,
+            "json" | "geojson" => Self::GeoJson,
+            _ => {
+                return Err(Error::InvalidArgument(format!(
+                    "'{}' does not name a format for several items: end it with .geojson, .ndjson, .parquet or / (a folder), or give the format",
+                    redact_diagnostic_location(output)
+                )));
+            }
+        })
+    }
+}
+
+impl std::str::FromStr for StacItemsFormat {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "item" => Ok(Self::Item),
+            "geojson" => Ok(Self::GeoJson),
+            "ndjson" => Ok(Self::NdJson),
+            "parquet" => Ok(Self::GeoParquet),
+            "folder" => Ok(Self::Folder),
+            _ => Err(Error::InvalidArgument(format!("unknown STAC format '{s}': item, geojson, ndjson, parquet or folder"))),
+        }
+    }
+}
+
+/// A dataset that no item was created of.
+#[derive(Debug)]
+pub struct StacItemFailure {
+    /// The dataset, as it was given.
+    pub input: String,
+    /// Why.
+    pub error: Error,
+}
+
+/// The items of several datasets, in their order, without those that failed.
+#[derive(Debug, Default)]
+pub struct StacItems {
+    /// The items.
+    pub items: Vec<Value>,
+    /// The datasets that failed.
+    pub failures: Vec<StacItemFailure>,
+}
+
+impl StacItems {
+    /// The items as an ItemCollection.
+    pub fn into_collection(self) -> Value {
+        json!({ "type": "FeatureCollection", "features": self.items })
+    }
+}
+
+/// Creates the items of `inputs`. One that cannot be described does not keep the others from being:
+/// it is among [`StacItems::failures`].
+pub fn create_stac_items(inputs: &[String], dataset: StacDataset, options: &StacItemOptions) -> Result<StacItems> {
+    check_inputs(inputs, options)?;
+    describe(inputs, dataset, options, |_, input| dataset.create(input, options))
+}
+
+/// [`create_stac_items`], written to the local file or folder `output`, whose name gives the format
+/// by default ([`StacItemsFormat::from_output`]). Local datasets are linked relative to it. A folder
+/// is created if it does not exist. Nothing is written when every input fails.
+pub fn write_stac_items(
+    inputs: &[String],
+    output: &str,
+    dataset: StacDataset,
+    format: Option<StacItemsFormat>,
+    overwrite: bool,
+    options: &StacItemOptions,
+) -> Result<StacItems> {
+    check_inputs(inputs, options)?;
+    let shown = redact_diagnostic_location(output).into_owned();
+    let format = format.map_or_else(|| StacItemsFormat::from_output(output, inputs.len() > 1), Ok)?;
+    if format == StacItemsFormat::Item && inputs.len() > 1 {
+        return Err(Error::InvalidArgument("the format 'item' is for one dataset: use geojson for several".into()));
+    }
+    if format == StacItemsFormat::GeoParquet && !cfg!(feature = "parquet") {
+        return Err(Error::Unsupported("STAC GeoParquet needs terrio's 'parquet' feature".into()));
+    }
+    let Location::Local(path) = Location::parse(output) else {
+        return Err(Error::Unsupported(format!("'{shown}': STAC items are written to a local file or folder")));
+    };
+    let path = crate::relative_link::resolve_output(&path)?;
+    let is_folder = format == StacItemsFormat::Folder;
+    let folder = if is_folder { path.as_path() } else { path.parent().unwrap_or(Path::new("")) };
+    // What would fail after the datasets are read, which can take hours, fails before.
+    if is_folder && path.exists() && !path.is_dir() {
+        return Err(Error::InvalidArgument(format!("'{shown}' is a file, not a folder")));
+    }
+    if !is_folder && path.is_dir() {
+        return Err(Error::InvalidArgument(format!("'{shown}' is a folder: name a file in it")));
+    }
+    if !is_folder && !folder.is_dir() {
+        return Err(Error::InvalidArgument(format!("the folder of '{shown}' does not exist")));
+    }
+    let outputs = if is_folder { item_files(inputs, folder, options)? } else { vec![path.clone()] };
+    if !overwrite && let Some(existing) = outputs.iter().find(|p| p.exists()) {
+        let shown = if is_folder { crate::vfs::shown_local_path(&existing.to_string_lossy()).to_string() } else { shown };
+        return Err(Error::InvalidArgument(format!("'{shown}' already exists: overwrite (--overwrite) to replace it")));
+    }
+    for input in inputs {
+        if let Location::Local(input) = Location::parse(&asset_location(input))
+            && let Ok(input) = std::fs::canonicalize(input)
+            && outputs.iter().any(|p| *p == input || crate::ops::same_file(&input, p))
+        {
+            return Err(Error::InvalidArgument(format!("'{shown}': the output would overwrite the input")));
+        }
+    }
+    if is_folder {
+        std::fs::create_dir_all(folder)?;
+    }
+    let made = describe(inputs, dataset, options, |i, input| {
+        let mut options = options.clone();
+        link_from(folder, input, &mut options);
+        let item = dataset.create(input, &options)?;
+        if is_folder {
+            std::fs::write(&outputs[i], pretty(&item)?)?;
+        }
+        Ok(item)
+    })?;
+    if made.items.is_empty() || is_folder {
+        return Ok(made);
+    }
+    let bytes = match format {
+        StacItemsFormat::Item => pretty(&made.items[0])?,
+        #[cfg(feature = "parquet")]
+        StacItemsFormat::GeoParquet => crate::stac_geoparquet::to_bytes(&made.items)?,
+        StacItemsFormat::NdJson => lines(&made.items, "\n").into_bytes(),
+        _ => format!("{{\"type\":\"FeatureCollection\",\"features\":[\n{}]}}\n", lines(&made.items, ",\n")).into_bytes(),
+    };
+    std::fs::write(&path, bytes)?;
+    Ok(made)
+}
+
+/// The items, one per line; `separator` ends each line but the last, which ends with a newline.
+fn lines(items: &[Value], separator: &str) -> String {
+    let mut text = items.iter().map(Value::to_string).collect::<Vec<_>>().join(separator);
+    text.push('\n');
+    text
+}
+
+fn pretty(item: &Value) -> Result<Vec<u8>> {
+    let mut text = serde_json::to_vec_pretty(item).map_err(|e| Error::InvalidData(e.to_string()))?;
+    text.push(b'\n');
+    Ok(text)
+}
+
+/// Refuses options that would fail or repeat for every input.
+fn check_inputs(inputs: &[String], options: &StacItemOptions) -> Result<()> {
+    check(options)?;
+    if inputs.is_empty() {
+        return Err(Error::InvalidArgument("no dataset to describe".into()));
+    }
+    for (what, given) in [("id", options.id.is_some()), ("asset href", options.asset_href.is_some())] {
+        if given && inputs.len() > 1 {
+            return Err(Error::InvalidArgument(format!("the {what} is that of one dataset, not of {}: leave it out", inputs.len())));
+        }
+    }
+    Ok(())
+}
+
+/// The files of the items in `folder`, one per input, named by the items' ids.
+fn item_files(inputs: &[String], folder: &Path, options: &StacItemOptions) -> Result<Vec<PathBuf>> {
+    let mut names = HashSet::new();
+    inputs
+        .iter()
+        .map(|input| {
+            let id = options.id.clone().unwrap_or_else(|| file_stem(&asset_location(input)));
+            let name: String = id.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+            // Names that differ by case are one file on Windows and macOS.
+            if !names.insert(name.to_lowercase()) {
+                return Err(Error::InvalidArgument(format!("two datasets have the id '{id}', and would be written to one file")));
+            }
+            Ok(folder.join(format!("{name}.json")))
+        })
+        .collect()
+}
+
+/// Runs `create` on every input, several at a time, and passes on their warnings in order.
+fn describe(
+    inputs: &[String],
+    dataset: StacDataset,
+    options: &StacItemOptions,
+    create: impl Fn(usize, &str) -> Result<Value> + Sync,
+) -> Result<StacItems> {
+    let results =
+        crate::par::map_waiting(inputs.len(), dataset.at_once(options), |i| Ok(crate::warnings::capture(|| create(i, &inputs[i]))))?;
+    let mut out = StacItems::default();
+    for (input, (result, warnings)) in inputs.iter().zip(results) {
+        warnings.into_iter().for_each(crate::warnings::warn);
+        match result {
+            Ok(item) => out.items.push(item),
+            Err(error) => out.failures.push(StacItemFailure { input: input.clone(), error }),
+        }
+    }
+    let mut ids = HashSet::new();
+    if let Some(item) = out.items.iter().find(|item| !ids.insert(item["id"].as_str())) {
+        crate::warnings::warn(format!("STAC: several items have the id {}: ids should be unique in a collection", item["id"]));
+    }
+    Ok(out)
+}

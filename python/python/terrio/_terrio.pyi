@@ -2883,9 +2883,10 @@ def refresh_overviews(
     ignore_cog_layout_break: bool = False,
 ) -> list[tuple[int, int]]: ...
 def create_stac_pointcloud(
-    src: str | os.PathLike[str],
+    src: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     dst: str | os.PathLike[str] | None = None,
     *,
+    format: Literal["item", "geojson", "ndjson", "parquet", "folder"] | None = None,
     id: str | None = None,
     datetime: str | None = None,
     start_datetime: str | None = None,
@@ -2905,9 +2906,10 @@ def create_stac_pointcloud(
     geom_precision: int | None = None,
 ) -> dict[str, Any]: ...
 def create_stac_raster(
-    src: str | os.PathLike[str] | Raster,
+    src: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] | Raster,
     dst: str | os.PathLike[str] | None = None,
     *,
+    format: Literal["item", "geojson", "ndjson", "parquet", "folder"] | None = None,
     id: str | None = None,
     datetime: str | None = None,
     start_datetime: str | None = None,
