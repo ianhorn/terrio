@@ -177,6 +177,10 @@ struct ItemArgs {
     /// folder (ending with /).
     #[arg(short = 'f', long, value_enum)]
     format: Option<Format>,
+    /// Datasets to read at once. By default up to 8, or for the statistics of point clouds one per
+    /// core (E57 files, which are held in memory, one at a time).
+    #[arg(short = 'j', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1024))]
+    jobs: Option<u32>,
     /// Replace an existing output.
     #[arg(long, requires = "output")]
     overwrite: bool,
@@ -261,10 +265,11 @@ fn create_items(given: Vec<String>, kind: StacItemOptions, a: ItemArgs, dataset:
         precision: a.geom_precision,
         ..kind
     };
+    let jobs = a.jobs.and_then(|n| std::num::NonZeroUsize::new(n as usize));
     let made = match &a.output {
         Some(output) => {
             let format = format.map_or_else(|| StacItemsFormat::from_output(output, several), Ok)?;
-            super::quiet(|| write_stac_items(&inputs, output, dataset, Some(format), a.overwrite, &options))?
+            super::quiet(|| write_stac_items(&inputs, output, dataset, Some(format), a.overwrite, jobs, &options))?
         }
         None if matches!(format, Some(StacItemsFormat::GeoParquet | StacItemsFormat::Folder)) => {
             return Err(Error::InvalidArgument("this format is not printed: give --output".into()));
@@ -272,7 +277,7 @@ fn create_items(given: Vec<String>, kind: StacItemOptions, a: ItemArgs, dataset:
         None if several && format == Some(StacItemsFormat::Item) => {
             return Err(Error::InvalidArgument("the format 'item' is for one dataset: use geojson for several".into()));
         }
-        None => super::quiet(|| create_stac_items(&inputs, dataset, &options))?,
+        None => super::quiet(|| create_stac_items(&inputs, dataset, jobs, &options))?,
     };
     let StacItems { items, mut failures } = made;
     // The one dataset's error is the command's.

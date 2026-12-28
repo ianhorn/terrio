@@ -124,6 +124,7 @@ fn stac_items<'py>(
     dst: Option<std::path::PathBuf>,
     format: Option<&str>,
     dataset: terrio::stac_items::StacDataset,
+    jobs: Option<std::num::NonZeroUsize>,
     options: &terrio::stac_item::StacItemOptions,
 ) -> PyResult<Bound<'py, PyAny>> {
     use terrio::stac_items as si;
@@ -142,9 +143,9 @@ fn stac_items<'py>(
         let mut made = match &dst {
             Some(dst) => {
                 let format = format.map_or_else(|| si::StacItemsFormat::from_output(dst, several), Ok)?;
-                si::write_stac_items(&inputs, dst, dataset, Some(format), true, options)?
+                si::write_stac_items(&inputs, dst, dataset, Some(format), true, jobs, options)?
             }
-            None => si::create_stac_items(&inputs, dataset, options)?,
+            None => si::create_stac_items(&inputs, dataset, jobs, options)?,
         };
         if made.items.is_empty() {
             return Err(made.failures.swap_remove(0).error);
@@ -172,6 +173,8 @@ fn stac_items<'py>(
 ///         or ending with `/`, for a file per item.
 ///     format: The format of `dst` instead: `"item"`, `"geojson"`, `"ndjson"`, `"parquet"` or
 ///         `"folder"`.
+///     jobs: How many of a list are read at once. By default up to 8, or for the statistics of point
+///         clouds one per core (E57 files, which are held in memory, one at a time).
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the GPS times of the points (from a COPC header or the statistics), else the
@@ -202,13 +205,14 @@ fn stac_items<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, format=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_pointcloud<'py>(
     py: Python<'py>,
     src: &Bound<'py, PyAny>,
     dst: Option<std::path::PathBuf>,
     format: Option<&str>,
+    jobs: Option<std::num::NonZeroUsize>,
     id: Option<String>,
     datetime: Option<String>,
     start_datetime: Option<String>,
@@ -247,7 +251,7 @@ fn create_stac_pointcloud<'py>(
         geom_precision,
     )?;
     options.pointcloud = with_pointcloud;
-    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::PointCloud, &options)
+    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::PointCloud, jobs, &options)
 }
 
 /// Creates the STAC 1.1 Item of a raster, as `rio stac` does: its footprint in longitude and
@@ -262,6 +266,8 @@ fn create_stac_pointcloud<'py>(
 ///         or ending with `/`, for a file per item.
 ///     format: The format of `dst` instead: `"item"`, `"geojson"`, `"ndjson"`, `"parquet"` or
 ///         `"folder"`.
+///     jobs: How many of a list are read at once. By default up to 8, or for the statistics of point
+///         clouds one per core (E57 files, which are held in memory, one at a time).
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the raster's `ACQUISITIONDATETIME` or `TIFFTAG_DATETIME`.
@@ -291,13 +297,14 @@ fn create_stac_pointcloud<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, format=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_raster<'py>(
     py: Python<'py>,
     src: &Bound<'py, PyAny>,
     dst: Option<std::path::PathBuf>,
     format: Option<&str>,
+    jobs: Option<std::num::NonZeroUsize>,
     id: Option<String>,
     datetime: Option<String>,
     start_datetime: Option<String>,
@@ -346,7 +353,7 @@ fn create_stac_raster<'py>(
         let item = with_warnings(py, || terrio::stac_item::stac_item(&mut raster, "", &options))?;
         return py.import("json")?.call_method1("loads", (item.to_string(),));
     }
-    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::Raster, &options)
+    stac_items(py, src, dst, format, terrio::stac_items::StacDataset::Raster, jobs, &options)
 }
 
 /// Validates a STAC item, collection or catalog, or a list of them such as API search results,

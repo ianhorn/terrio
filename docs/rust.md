@@ -329,7 +329,7 @@ extensions, which are off by default. See [`terrio stac raster`](cli.md#stac-ras
 
 `terrio::stac_items::write_stac_items` writes the items of several datasets to one GeoJSON, NDJSON or
 STAC GeoParquet file, or a folder, and `create_stac_items` returns them, each with the datasets that
-failed. See [the formats](cli.md#stac-outputs).
+failed. `jobs` sets how many are read at once. See [the formats](cli.md#stac-outputs).
 
 With the `stac-validate` feature (on by default), `terrio::stac_validate::validate_stac(path, &options)`
 checks a STAC document against its JSON Schemas, and `validate_stac_document` one in memory, as

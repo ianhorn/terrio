@@ -11,9 +11,10 @@ use crate::vsi::redact_diagnostic_location;
 use crate::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-/// The datasets read at the same time when only their headers, or a sample, are.
+/// The rasters read at the same time, and the datasets of which only the header is.
 const READ_AT_ONCE: usize = 8;
 
 /// The kind of the datasets described.
@@ -37,17 +38,24 @@ impl StacDataset {
         }
     }
 
-    /// How many are read at once: one when it is read whole, which already uses every core.
-    fn at_once(self, options: &StacItemOptions) -> usize {
+    /// How many of `inputs` are read at once by default. A point cloud is read whole on one core, and
+    /// in pieces, so as many as there are cores.
+    fn jobs(self, inputs: &[String], options: &StacItemOptions) -> usize {
+        #[cfg(not(feature = "pointcloud"))]
+        let _ = inputs;
         let whole = options.statistics == ItemStatistics::Exact;
         match self {
-            Self::Raster if whole => 1,
+            // Each uses several cores.
+            Self::Raster if whole => READ_AT_ONCE.min(crate::par::threads()),
             Self::Raster => READ_AT_ONCE,
+            // An E57 file's points are held in memory, about as large as the file.
             #[cfg(feature = "pointcloud")]
-            Self::PointCloud if whole && options.pointcloud => 1,
-            // A remote LAS or LAZ file that is not COPC is held whole.
+            Self::PointCloud if whole && options.pointcloud => {
+                let e57 = |input: &String| input.split(['?', '#']).next().unwrap_or(input).to_ascii_lowercase().ends_with(".e57");
+                if inputs.iter().any(e57) { 1 } else { crate::par::threads() }
+            }
             #[cfg(feature = "pointcloud")]
-            Self::PointCloud => READ_AT_ONCE / 2,
+            Self::PointCloud => READ_AT_ONCE,
         }
     }
 }
@@ -132,9 +140,17 @@ impl StacItems {
 
 /// Creates the items of `inputs`. One that cannot be described does not keep the others from being:
 /// it is among [`StacItems::failures`].
-pub fn create_stac_items(inputs: &[String], dataset: StacDataset, options: &StacItemOptions) -> Result<StacItems> {
+///
+/// `jobs` datasets are read at once. By default, up to 8, or for the statistics of point clouds one per
+/// core, but one at a time with E57 files, each of which is held in memory.
+pub fn create_stac_items(
+    inputs: &[String],
+    dataset: StacDataset,
+    jobs: Option<NonZeroUsize>,
+    options: &StacItemOptions,
+) -> Result<StacItems> {
     check_inputs(inputs, options)?;
-    describe(inputs, dataset, options, |_, input| dataset.create(input, options))
+    describe(inputs, dataset, jobs, options, |_, input| dataset.create(input, options))
 }
 
 /// [`create_stac_items`], written to the local file or folder `output`, whose name gives the format
@@ -146,6 +162,7 @@ pub fn write_stac_items(
     dataset: StacDataset,
     format: Option<StacItemsFormat>,
     overwrite: bool,
+    jobs: Option<NonZeroUsize>,
     options: &StacItemOptions,
 ) -> Result<StacItems> {
     check_inputs(inputs, options)?;
@@ -189,7 +206,7 @@ pub fn write_stac_items(
     if is_folder {
         std::fs::create_dir_all(folder)?;
     }
-    let made = describe(inputs, dataset, options, |i, input| {
+    let made = describe(inputs, dataset, jobs, options, |i, input| {
         let mut options = options.clone();
         link_from(folder, input, &mut options);
         let item = dataset.create(input, &options)?;
@@ -260,11 +277,12 @@ fn item_files(inputs: &[String], folder: &Path, options: &StacItemOptions) -> Re
 fn describe(
     inputs: &[String],
     dataset: StacDataset,
+    jobs: Option<NonZeroUsize>,
     options: &StacItemOptions,
     create: impl Fn(usize, &str) -> Result<Value> + Sync,
 ) -> Result<StacItems> {
-    let results =
-        crate::par::map_waiting(inputs.len(), dataset.at_once(options), |i| Ok(crate::warnings::capture(|| create(i, &inputs[i]))))?;
+    let jobs = jobs.map_or_else(|| dataset.jobs(inputs, options), NonZeroUsize::get);
+    let results = crate::par::map_waiting(inputs.len(), jobs, |i| Ok(crate::warnings::capture(|| create(i, &inputs[i]))))?;
     let mut out = StacItems::default();
     for (input, (result, warnings)) in inputs.iter().zip(results) {
         warnings.into_iter().for_each(crate::warnings::warn);
@@ -278,4 +296,24 @@ fn describe(
         crate::warnings::warn(format!("STAC: several items have the id {}: ids should be unique in a collection", item["id"]));
     }
     Ok(out)
+}
+
+#[cfg(all(test, feature = "pointcloud"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_jobs_follow_what_a_dataset_uses() {
+        let whole = StacItemOptions { pointcloud: true, ..Default::default() };
+        let inputs = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let laz = inputs(&["a.laz", "b.laz"]);
+        crate::with_thread_limit(2, || {
+            let cores = crate::par::threads();
+            assert_eq!(StacDataset::PointCloud.jobs(&laz, &whole), cores);
+            assert_eq!(StacDataset::Raster.jobs(&laz, &whole), cores);
+            assert_eq!(StacDataset::PointCloud.jobs(&inputs(&["a.laz", "https://a.com/b.E57?x=1"]), &whole), 1);
+            // Reading headers waits on disks and servers, not on cores.
+            assert_eq!(StacDataset::PointCloud.jobs(&laz, &Default::default()), READ_AT_ONCE);
+        });
+    }
 }

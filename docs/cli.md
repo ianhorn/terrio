@@ -512,6 +512,31 @@ terrio stac raster dems/a.tif dems/b.tif -o items/
   A field with values of several types, such as a `nodata` of `-9999` and `"nan"`, is written as text,
   with a warning. The STAC Collection is not included in the file.
 
+#### Speed and memory
+
+`--jobs N` (`-j N`) sets how many datasets are read at once. The items and their order are the same at
+any setting.
+
+| Read | Default jobs | Memory to allow per job |
+| --- | --- | --- |
+| Headers only (`--stats none`, or point clouds without `--with-pointcloud`) | 8 | 0.1 GB |
+| Every pixel of tiled GeoTIFFs | 8, or the cores if fewer | 0.25 GB |
+| Every point of LAS, LAZ, COPC or PLY files | one per core | 0.25 GB |
+| Every point of E57 files | 1 | the size of the file |
+
+These figures include reading every point or pixel for the statistics. LAZ files are read in pieces, on
+one core each, so memory does not grow with their size: tiles of 81 to
+210 MB (12 to 29 million points) each took 5 to 12 seconds and at most 0.1 GB, or 0.15 GB for a remote
+COPC file. On a 24-core computer, 24 tiles of 81 MB took 30 seconds with `-j 4` and 7 seconds with
+`-j 24`, which used 1.3 GB in all. The memory above leaves room for denser files.
+
+- Lower `--jobs` to leave cores for other programs, or for files on a hard disk or a slow network drive,
+  which are read faster a few at a time. `--threads N` limits the cores of the whole command instead,
+  and with them the default jobs.
+- A remote LAS or LAZ file that is not COPC is first downloaded to the temporary folder: allow disk space
+  for one per job.
+- Rasters in formats that are not read in pieces, such as PNG, take the memory of all their pixels.
+
 ### stac pointcloud
 
 ```sh
@@ -533,6 +558,12 @@ header. A remote LAS or LAZ file that is not COPC is downloaded whole. Two optio
 Every point is read for `pc:statistics`, as `pdal info --stac` does: each dimension's count, minimum,
 maximum, average, standard deviation and variance. `--stats none` leaves them out of the pointcloud
 extension and reads only the header.
+
+An item from the header alone is valid STAC, with the footprint, CRS, point count and dimensions: enough to
+find and download tiles. Give `--datetime` for LAS and LAZ files that are not COPC, whose header has only
+the file's creation date. The statistics let a tile be judged without downloading it: its range of
+elevations (and stray points), when it was flown, its intensities. Those of codes, such as the average
+`Classification`, have no meaning beyond their range, and the points of each class are not counted.
 
 - `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it
   is the time of the first and last points, from the statistics (`--with-pointcloud`) or a COPC

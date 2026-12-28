@@ -1262,6 +1262,8 @@ items = terrio.create_stac_raster(dems, "dems.parquet", datetime="2026-01-01", w
 print(len(items["features"]))
 ```
 
+`jobs` sets how many are read at once; see the defaults and [the memory they need](cli.md#speed-and-memory).
+
 `create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
 (which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
 `pystac.Item.from_dict(item)` takes it. `datetime` is one time or `"START/END"`; `start_datetime` and

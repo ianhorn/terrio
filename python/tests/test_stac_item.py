@@ -141,7 +141,9 @@ def test_items_of_a_list(raster, tmp_path):
     lines = (tmp_path / "x.ndjson").read_text().splitlines()
     assert [json.loads(line) for line in lines] == written["features"]
     assert len(terrio.open_vector(str(tmp_path / "x.parquet"))[0]) == 2
-    terrio.create_stac_raster(paths, tmp_path / "items", format="folder", datetime="2024-06-01")
+    terrio.create_stac_raster(
+        paths, tmp_path / "items", format="folder", jobs=1, datetime="2024-06-01"
+    )
     assert sorted(p.name for p in (tmp_path / "items").iterdir()) == ["a.json", "b.json"]
 
     with pytest.warns(UserWarning, match=r"no item was created of .*missing\.tif"):

@@ -470,6 +470,13 @@ fn several_items_are_written_by_the_name_of_the_output() {
     assert_eq!(printed.lines().count(), 2);
     let out = ok(d, &["stac", "validate", "all.geojson", "items/*.json", "--check-links"]);
     assert!(out.contains("3 of 3 valid"), "{out}");
+    // The number read at once changes neither the items nor their order.
+    for jobs in ["1", "7"] {
+        let args = ["stac", "raster", "tiles/*.tif", WHEN[0], WHEN[1], "--with-proj", "--overwrite", "-j", jobs, "-o", "jobs.ndjson"];
+        ok(d, &args);
+        assert_eq!(read(d.join("jobs.ndjson")), read(d.join("all.ndjson")));
+    }
+    refused(d, "raster", &["tiles/*.tif", "--jobs", "0"], "--jobs");
     // A pattern makes a collection of the one dataset it matches, and a name its item.
     ok(d, &["stac", "raster", "tiles/a*.tif", WHEN[0], WHEN[1], "-o", "a.json"]);
     assert_eq!(serde_json::from_str::<Value>(&read(d.join("a.json"))).unwrap()["type"], "FeatureCollection");
