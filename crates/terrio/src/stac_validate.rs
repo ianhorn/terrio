@@ -50,6 +50,10 @@ static SCHEMAS: &[(&str, &str)] = schemas![
 /// The longest text of a document that a message quotes.
 const MAX_QUOTED: usize = 200;
 
+/// The parameters of a STAC API search that say only what was searched for. `token`, which marks a
+/// page in some APIs, is also a name for credentials.
+const SEARCH_PARAMETERS: &[&str] = &["bbox", "collections", "datetime", "ids", "limit"];
+
 /// The links checked at the same time.
 const LINK_THREADS: usize = 8;
 
@@ -115,7 +119,7 @@ pub struct StacValidation {
 pub fn validate_stac(location: &str, options: &StacValidationOptions) -> Result<StacValidation> {
     let (bytes, location) = crate::stac::fetch_document(location)?;
     let document = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-        .map_err(|e| Error::InvalidData(format!("STAC: {}: {e}", redact_url(&location))))?;
+        .map_err(|e| Error::InvalidData(format!("STAC: {}: {e}", shown_location(&location))))?;
     validate_stac_document(&document, &location, options)
 }
 
@@ -137,7 +141,7 @@ pub fn validate_stac_document(document: &Value, location: &str, options: &StacVa
         None => {
             return Err(Error::InvalidData(format!(
                 "STAC: '{}' is not an item, collection or catalog, or a list of them",
-                redact_url(location)
+                shown_location(location)
             )));
         }
     };
@@ -158,6 +162,29 @@ pub fn validate_stac_document(document: &Value, location: &str, options: &StacVa
         schemas: run.schemas.used,
         links_checked,
     })
+}
+
+/// `location` as messages show it. Of a URL's query, only the parameters of a STAC API search known
+/// to hold no credentials are shown, and the values of any others are redacted.
+pub fn shown_location(location: &str) -> String {
+    let http = |scheme: &str| location.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+    let Some((address, query)) = location.split_once('?').filter(|(a, _)| !a.contains('#') && (http("https://") || http("http://"))) else {
+        return crate::vsi::redact_diagnostic_location(location).to_string();
+    };
+    let (query, fragment) = query.split_once('#').map_or((query, ""), |(q, _)| (q, "#<redacted>"));
+    // What could end the value and begin another parameter, in this or a nested URL.
+    let plain = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        !value.contains(|c: char| "=;?".contains(c) || c.is_control())
+            && !["://", "%25", "%26", "%3b", "%3d", "%3f", "%23"].iter().any(|s| lower.contains(s))
+    };
+    let shown = query.split('&').map(|parameter| match parameter.split_once('=') {
+        Some((name, value)) if SEARCH_PARAMETERS.contains(&name) && plain(value) => parameter.to_string(),
+        // A key can stand alone, with or without the padding of base64.
+        Some((name, value)) if !value.trim_matches('=').is_empty() && plain(name) => format!("{name}=<redacted>"),
+        _ => "<redacted>".to_string(),
+    });
+    format!("{}?{}{fragment}", redact_url(address), shown.collect::<Vec<_>>().join("&"))
 }
 
 struct Run {
@@ -250,7 +277,7 @@ impl Run {
         let found = in_parallel(&hrefs, |href| look(location, href));
         let mut exist = 0;
         for (href, mut issue) in wanted.iter().map(|(href, issue)| (href, issue.clone())) {
-            let shown = redact_url(href);
+            let shown = shown_location(href);
             match &found[index[href.as_str()]] {
                 Look::Exists => exist += 1,
                 Look::Missing => {
@@ -482,4 +509,38 @@ fn distance(branch: &[ValidationError<'static>], here: &str) -> (bool, usize) {
             || below.is_empty() && (kind || matches!(e.kind(), ValidationErrorKind::Type { .. }))
     });
     (other, branch.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_location;
+
+    #[test]
+    fn only_search_parameters_are_shown() {
+        for (location, shown) in [
+            (
+                "https://a.com/search?collections=dem,laz&limit=20&bbox=-85,37,-84,38&datetime=2026-01-01%2F..",
+                "https://a.com/search?collections=dem,laz&limit=20&bbox=-85,37,-84,38&datetime=2026-01-01%2F..",
+            ),
+            ("https://a.com/search?limit=2&api_key=SECRET&ids=x", "https://a.com/search?limit=2&api_key=<redacted>&ids=x"),
+            ("https://u:SECRET@a.com/search?token=SECRET", "https://a.com/search?token=<redacted>"),
+            ("https://a.com/x.tif?SECRET", "https://a.com/x.tif?<redacted>"),
+            ("https://a.com/x.tif?SECRET==&limit=1", "https://a.com/x.tif?<redacted>&limit=1"),
+            ("https://a.com/?limit=1;sig=SECRET", "https://a.com/?limit=<redacted>"),
+            ("https://a.com/?ids=1%26sig%3DSECRET", "https://a.com/?ids=<redacted>"),
+            ("https://a.com/?ids=1%2526sig%253DSECRET", "https://a.com/?ids=<redacted>"),
+            ("https://a.com/?ids=https://u:SECRET@b.com", "https://a.com/?ids=<redacted>"),
+            ("https://a.com/?limit=1#SECRET", "https://a.com/?limit=1#<redacted>"),
+            ("https://a.com/#SECRET?limit=1", "https://a.com/#<redacted>"),
+            ("https://a.com/items/x", "https://a.com/items/x"),
+            ("items/x.json", "items/x.json"),
+        ] {
+            assert_eq!(shown_location(location), shown);
+        }
+        for secret in
+            ["https://a.com/?LIMIT=SECRET", "HTTPS://a.com/?sig=SECRET", "https://a.com/?limit%3DSECRET", "https://a.com/?a=b=SECRET"]
+        {
+            assert!(!shown_location(secret).contains("SECRET"), "{secret}: {}", shown_location(secret));
+        }
+    }
 }

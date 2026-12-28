@@ -591,6 +591,8 @@ be read.
 - `--json` prints an array with, for each input, `valid`, `type`, `count`, `errors`, `warnings`,
   `schemas` and `links_checked`.
 - Of search results in pages, the page given is validated: `next` links are not followed.
+- URLs are shown with the search parameters `bbox`, `collections`, `datetime`, `ids` and `limit`; the
+  values of any others, which could be credentials, are shown as `<redacted>`.
 
 ## validate-cog
 

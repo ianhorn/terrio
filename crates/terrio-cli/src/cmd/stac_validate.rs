@@ -1,6 +1,6 @@
 //! `terrio stac-validate` (also exposed automatically as an MCP tool).
 
-use terrio::stac_validate::{StacIssue, StacValidation, StacValidationOptions, validate_stac};
+use terrio::stac_validate::{StacIssue, StacValidation, StacValidationOptions, shown_location, validate_stac};
 use terrio::{Error, Result};
 
 #[derive(clap::Args)]
@@ -27,7 +27,7 @@ pub fn run(a: Args) -> Result<()> {
     let mut reports = Vec::new();
     let mut valid = 0;
     for input in &inputs {
-        let shown = terrio::vsi::redact_diagnostic_location(input);
+        let shown = shown_location(input);
         // One input that cannot be read does not keep the others from being validated.
         let result = super::quiet(|| validate_stac(input, &options));
         valid += usize::from(result.as_ref().is_ok_and(|r| r.valid));
@@ -36,7 +36,7 @@ pub fn run(a: Args) -> Result<()> {
                 Ok(report) => serde_json::to_value(report).map_err(|e| Error::InvalidData(e.to_string()))?,
                 Err(e) => serde_json::json!({ "valid": false, "error": e.to_string() }),
             };
-            report["input"] = shown.to_string().into();
+            report["input"] = shown.into();
             reports.push(report);
         } else {
             match &result {
