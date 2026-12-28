@@ -241,6 +241,33 @@ fn unreferenced_rasters_have_no_geometry() {
 }
 
 #[test]
+fn an_assigned_crs_replaces_that_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "right.tif", Some(32617), (4, 4), UTM, |_| {});
+    write(d, "none.tif", None, (4, 4), UTM, |_| {});
+    write(d, "wrong.tif", Some(32633), (4, 4), UTM, |_| {});
+    let right = item(d, &["right.tif", WHEN[0], WHEN[1], "--with-proj"]);
+    for name in ["none.tif", "wrong.tif"] {
+        let v = item(d, &[name, WHEN[0], WHEN[1], "--with-proj", "--a-srs", "EPSG:32617"]);
+        for key in ["geometry", "bbox", "properties"] {
+            assert_eq!(v[key], right[key], "{name}");
+        }
+    }
+    let v = item(d, &["none.tif", WHEN[0], WHEN[1], "--with-proj", "--a-srs", "EPSG:3089+6360"]);
+    assert_eq!(v["properties"]["proj:projjson"]["type"], "CompoundCRS");
+    refused(d, "raster", &["none.tif", "--a-srs", "nonsense"], "nonsense");
+
+    write_points(d, "right.las", utm17(), NEW_YEAR_2017, 1.0);
+    write_points(d, "wrong.las", terrio::crs::SpatialRef::compound(26917, 5703).unwrap(), NEW_YEAR_2017, 1.0);
+    let right = points_item(d, &["right.las", "--with-proj"]);
+    let v = points_item(d, &["wrong.las", "--with-proj", "--a-srs", "EPSG:32617"]);
+    for key in ["geometry", "bbox", "properties"] {
+        assert_eq!(v[key], right[key]);
+    }
+}
+
+#[test]
 fn written_items_link_and_open_their_raster() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -382,6 +409,15 @@ fn describes_point_clouds() {
     assert_eq!((v["stac_extensions"].as_array().unwrap().len(), prefixes(&v)), (1, vec!["proj:".to_string()]));
     points_item(d, &["a.laz", "--stats", "none"]);
     refused(d, "pointcloud", &["a.laz", "--stats", "exact"], "--with-pointcloud");
+    refused(d, "pointcloud", &["a.laz", "--with-classification", "--stats", "none"], "counted from every point");
+    let classified = points_item(d, &["a.laz", WHEN[0], WHEN[1], "--with-classification"]);
+    let classes = classified["properties"]["classification:classes"].as_array().unwrap();
+    let total: u64 = classes.iter().map(|c| c["count"].as_u64().unwrap()).sum();
+    let share: f64 = classes.iter().map(|c| c["percentage"].as_f64().unwrap()).sum();
+    assert!(total > 0 && (share - 100.0).abs() < 1e-9, "{classes:?}");
+    assert_eq!(classified["stac_extensions"], json!(["https://stac-extensions.github.io/classification/v2.0.0/schema.json"]));
+    std::fs::write(d.join("classified.json"), classified.to_string()).unwrap();
+    ok(d, &["stac", "validate", "classified.json"]);
     refused(d, "pointcloud", &["a.laz", "--with-eo"], "unexpected argument");
 }
 
@@ -470,6 +506,14 @@ fn several_items_are_written_by_the_name_of_the_output() {
     assert_eq!(printed.lines().count(), 2);
     let out = ok(d, &["stac", "validate", "all.geojson", "items/*.json", "--check-links"]);
     assert!(out.contains("3 of 3 valid"), "{out}");
+    // Items of local copies link to where the files are published.
+    let base = ["--asset-base-url", "https://a.com/dems"];
+    ok(d, &[&["stac", "raster", "tiles/*.tif", WHEN[0], WHEN[1], "-o", "web/"], &base[..]].concat());
+    let web: Value = serde_json::from_str(&read(d.join("web/b.json"))).unwrap();
+    assert_eq!(web["assets"]["data"]["href"], "https://a.com/dems/b.tif");
+    assert_eq!(item(d, &[&["tiles/a.tif"], &WHEN[..], &base[..]].concat())["assets"]["data"]["href"], "https://a.com/dems/a.tif");
+    refused(d, "raster", &["tiles/a.tif", "--asset-base-url", "https://a.com", "--asset-href", "x"], "cannot be used with");
+    refused(d, "raster", &["tiles/a.tif", "--asset-base-url", "https://a.com/?sig=1"], "without a query");
     // The number read at once changes neither the items nor their order.
     for jobs in ["1", "7"] {
         let args = ["stac", "raster", "tiles/*.tif", WHEN[0], WHEN[1], "--with-proj", "--overwrite", "-j", jobs, "-o", "jobs.ndjson"];
@@ -553,6 +597,20 @@ fn stac_geoparquet_has_a_row_per_item() {
     assert!(rows[1].contains("./tiles/b.tif") && rows[1].contains("EPSG:32612") && rows[1].contains("nodata: null"), "{}", rows[1]);
     let info: Value = serde_json::from_str(&ok(d, &["info", "x.parquet", "--json"])).unwrap();
     assert!(info.to_string().contains("Polygon"), "{info}");
+    ok(d, &["stac", "raster", "tiles/*.tif", WHEN[0], WHEN[1], "--with-proj", "--with-raster", "-o", "x.ndjson"]);
+    for file in ["x.parquet", "x.ndjson"] {
+        assert!(ok(d, &["stac", "validate", file, "--check-links"]).contains("ItemCollection of 2, 2 links exist"));
+    }
+    // A property that its schema refuses is found in the row or line that has it.
+    for file in ["bad.parquet", "bad.ndjson"] {
+        ok(d, &["stac", "raster", "tiles/*.tif", WHEN[0], WHEN[1], "-p", "gsd=-1", "-o", file]);
+        let out = run(d, &["stac", "validate", file]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.code() == Some(1) && text.contains("features[1].properties.gsd"), "{text}");
+    }
+    let interval = ["--start-datetime", "2024-01-01", "--end-datetime", "2024-02-01"];
+    ok(d, &[&["stac", "raster", "tiles/*.tif", "-o", "i.parquet"], &interval[..]].concat());
+    ok(d, &["stac", "validate", "i.parquet"]);
     // A property cannot take the column of a member.
     refused(d, "raster", &["tiles/*.tif", WHEN[0], WHEN[1], "-p", "links=1", "-o", "y.parquet"], "the property 'links'");
 }

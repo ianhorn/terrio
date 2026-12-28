@@ -12,16 +12,22 @@ use crate::drivers::vector::geojson::parse_geometry_value;
 use crate::drivers::vector::geoparquet::ColumnOrderWriter;
 use crate::stac_item::instant;
 use crate::{Error, Result};
+#[cfg(feature = "stac-validate")]
+use arrow_array::{Array, cast::AsArray, types::*};
 use arrow_array::{
     ArrayRef, BinaryArray, BooleanArray, Float64Array, Int64Array, ListArray, RecordBatch, StringArray, StructArray,
     TimestampMicrosecondArray,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
+#[cfg(feature = "stac-validate")]
+use arrow_schema::TimeUnit;
 use arrow_schema::{DataType, Field, Fields, Schema};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
+#[cfg(feature = "stac-validate")]
+use serde_json::Map;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -30,6 +36,7 @@ use std::sync::Arc;
 const MEMBERS: [&str; 7] = ["type", "id", "stac_version", "stac_extensions", "collection", "links", "assets"];
 const GEOMETRY: &str = "geometry";
 const BBOX: &str = "bbox";
+const PROJJSON: &str = "proj:projjson";
 /// The common metadata that are times.
 const TIMES: [&str; 8] = ["datetime", "start_datetime", "end_datetime", "created", "updated", "expires", "published", "unpublished"];
 
@@ -135,6 +142,136 @@ fn column(t: &Type, values: &[Option<&Value>]) -> ArrayRef {
     }
 }
 
+/// The items of a STAC GeoParquet file, whichever program wrote it. Null fields are left out, as those of
+/// an item without them are null in the file, but for the `datetime` that STAC requires.
+#[cfg(feature = "stac-validate")]
+pub(crate) fn from_bytes(bytes: Vec<u8>) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    for batch in crate::drivers::vector::geoparquet::record_batches(bytes)? {
+        let schema = batch.schema();
+        if let Some(missing) = ["id", GEOMETRY, "assets"].iter().find(|name| schema.index_of(name).is_err()) {
+            return Err(Error::InvalidData(format!("the Parquet file has no column '{missing}': it is not STAC GeoParquet")));
+        }
+        for row in 0..batch.num_rows() {
+            let (mut item, mut properties) = (Map::new(), Map::new());
+            item.insert("type".into(), json!("Feature"));
+            for (field, array) in schema.fields().iter().zip(batch.columns()) {
+                let name = field.name().as_str();
+                let value = match name {
+                    GEOMETRY => geometry_value(array, row)?,
+                    BBOX => bbox_value(json_value(array, row)?),
+                    _ => json_value(array, row)?,
+                };
+                if name == GEOMETRY || (MEMBERS.contains(&name) || name == BBOX) && !value.is_null() {
+                    item.insert(name.into(), value);
+                } else if name == "datetime" || !value.is_null() {
+                    properties.insert(name.into(), value);
+                }
+            }
+            item.insert("properties".into(), Value::Object(properties));
+            items.push(Value::Object(item));
+        }
+    }
+    Ok(items)
+}
+
+#[cfg(feature = "stac-validate")]
+fn geometry_value(array: &ArrayRef, row: usize) -> Result<Value> {
+    if array.is_null(row) {
+        return Ok(Value::Null);
+    }
+    let wkb = match array.data_type() {
+        DataType::Binary => array.as_binary::<i32>().value(row),
+        DataType::LargeBinary => array.as_binary::<i64>().value(row),
+        DataType::BinaryView => array.as_binary_view().value(row),
+        t => return Err(Error::Unsupported(format!("STAC GeoParquet: geometries as {t}, not WKB"))),
+    };
+    crate::drivers::vector::geojson::geometry_to_value(&crate::Geometry::from_wkb(wkb)?, &Default::default())
+}
+
+/// A bounding box's array, from its struct of `xmin`, `ymin` and so on.
+#[cfg(feature = "stac-validate")]
+fn bbox_value(value: Value) -> Value {
+    let Value::Object(corners) = &value else { return value };
+    let names = ["xmin", "ymin", "zmin", "xmax", "ymax", "zmax"];
+    names.iter().filter_map(|name| corners.get(*name).cloned()).collect()
+}
+
+/// The JSON of a value, without the null members of its structs.
+#[cfg(feature = "stac-validate")]
+fn json_value(array: &ArrayRef, row: usize) -> Result<Value> {
+    if array.is_null(row) {
+        return Ok(Value::Null);
+    }
+    macro_rules! number {
+        ($($variant:ident => $t:ident),*) => {
+            match array.data_type() {
+                $(DataType::$variant => return Ok(json!(array.as_primitive::<$t>().value(row))),)*
+                _ => {}
+            }
+        };
+    }
+    number!(Int8 => Int8Type, Int16 => Int16Type, Int32 => Int32Type, Int64 => Int64Type, UInt8 => UInt8Type, UInt16 => UInt16Type,
+        UInt32 => UInt32Type, UInt64 => UInt64Type, Float32 => Float32Type, Float64 => Float64Type);
+    let list = |values: ArrayRef| (0..values.len()).map(|i| json_value(&values, i)).collect::<Result<Value>>();
+    Ok(match array.data_type() {
+        DataType::Null => Value::Null,
+        DataType::Boolean => json!(array.as_boolean().value(row)),
+        DataType::Utf8 => json!(array.as_string::<i32>().value(row)),
+        DataType::LargeUtf8 => json!(array.as_string::<i64>().value(row)),
+        DataType::Utf8View => json!(array.as_string_view().value(row)),
+        DataType::List(_) => list(array.as_list::<i32>().value(row))?,
+        DataType::LargeList(_) => list(array.as_list::<i64>().value(row))?,
+        DataType::FixedSizeList(..) => list(array.as_fixed_size_list().value(row))?,
+        DataType::Struct(fields) => {
+            let mut map = Map::new();
+            for (field, child) in fields.iter().zip(array.as_struct().columns()) {
+                let value = json_value(child, row)?;
+                if !value.is_null() {
+                    map.insert(field.name().clone(), value);
+                }
+            }
+            Value::Object(map)
+        }
+        DataType::Timestamp(unit, _) => {
+            let ms = match unit {
+                TimeUnit::Second => array.as_primitive::<TimestampSecondType>().value(row).saturating_mul(1000),
+                TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().value(row),
+                TimeUnit::Microsecond => array.as_primitive::<TimestampMicrosecondType>().value(row).div_euclid(1000),
+                TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().value(row).div_euclid(1_000_000),
+            };
+            json!(crate::drivers::vector::datetime::format_datetime(ms, true))
+        }
+        t => return Err(Error::Unsupported(format!("STAC GeoParquet: a column of type {t}"))),
+    })
+}
+
+/// Writes the units that PROJJSON has names for as objects, as it writes other units, so that they fit
+/// one column. Returns whether there were any.
+fn expand_units(projjson: &mut Value) -> bool {
+    let mut expanded = false;
+    match projjson {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let unit = match value.as_str().filter(|_| key == "unit") {
+                    Some("metre") => json!({ "type": "LinearUnit", "name": "metre", "conversion_factor": 1.0 }),
+                    Some("degree") => json!({ "type": "AngularUnit", "name": "degree", "conversion_factor": 0.0174532925199433 }),
+                    Some("unity") => json!({ "type": "ScaleUnit", "name": "unity", "conversion_factor": 1.0 }),
+                    _ => {
+                        expanded |= expand_units(value);
+                        continue;
+                    }
+                };
+                *value = unit;
+                expanded = true;
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(|value| expanded |= expand_units(value)),
+        _ => {}
+    }
+    expanded
+}
+
 /// Encodes `items` as a STAC GeoParquet file.
 pub(crate) fn to_bytes(items: &[Value]) -> Result<Vec<u8>> {
     let error = |e: &dyn std::fmt::Display| Error::InvalidData(format!("STAC GeoParquet: {e}"));
@@ -172,6 +309,13 @@ pub(crate) fn to_bytes(items: &[Value]) -> Result<Vec<u8>> {
     }
     if !items.iter().any(|item| item.get("collection").is_some()) {
         columns.retain(|(name, _)| *name != "collection");
+    }
+    if mixed.iter().any(|path| path.starts_with(PROJJSON) && path.ends_with(".unit")) {
+        let mut items = items.to_vec();
+        let units = items.iter_mut().filter_map(|item| item["properties"].get_mut(PROJJSON)).fold(false, |any, p| expand_units(p) | any);
+        if units {
+            return to_bytes(&items);
+        }
     }
     if !mixed.is_empty() {
         crate::warnings::warn(format!("STAC GeoParquet: values of several types are written as text: {}", mixed.join(", ")));
@@ -258,4 +402,28 @@ fn bounds(items: &[Value]) -> (ArrayRef, Option<[f64; 4]>) {
     let columns = (0..4).map(|i| Arc::new(Float64Array::from_iter(boxes.iter().map(|b| b.map(|b| b[i])))) as ArrayRef).collect();
     let valid = NullBuffer::from_iter(boxes.iter().map(Option::is_some));
     (Arc::new(StructArray::new(fields, columns, Some(valid))), extent)
+}
+
+#[cfg(all(test, feature = "stac-validate"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_projjson_units_are_written_as_objects() {
+        let foot = json!({ "type": "LinearUnit", "name": "US survey foot", "conversion_factor": 0.3048006096012192 });
+        let item = |id: &str, units: Value| {
+            json!({ "type": "Feature", "id": id, "geometry": null, "links": [], "assets": {},
+                "properties": { "datetime": "2024-06-01T00:00:00Z", "proj:projjson": { "parameters": units } } })
+        };
+        let units = |item: &Value| item["properties"]["proj:projjson"]["parameters"].clone();
+        let mixed = item("a", json!([{ "unit": "degree" }, { "unit": foot }, { "unit": "unity" }]));
+        let read = from_bytes(to_bytes(&[mixed, item("b", json!([{ "unit": "metre" }]))]).unwrap()).unwrap();
+        assert_eq!(units(&read[0])[0]["unit"], json!({ "type": "AngularUnit", "name": "degree", "conversion_factor": 0.0174532925199433 }));
+        assert_eq!(units(&read[0])[1]["unit"], foot);
+        assert_eq!(units(&read[0])[2]["unit"]["type"], "ScaleUnit");
+        assert_eq!(units(&read[1])[0]["unit"], json!({ "type": "LinearUnit", "name": "metre", "conversion_factor": 1.0 }));
+        // Units that fit one column stay as they are.
+        let named = json!([{ "unit": "degree" }, { "unit": "metre" }]);
+        assert_eq!(units(&from_bytes(to_bytes(&[item("a", named.clone())]).unwrap()).unwrap()[0]), named);
+    }
 }

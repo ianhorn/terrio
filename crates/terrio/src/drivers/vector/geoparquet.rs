@@ -192,6 +192,21 @@ pub fn parse(bytes: Vec<u8>, name: &str) -> Result<Layer> {
     parse_source(|| Ok(bytes.clone()), name, None, None, None)
 }
 
+/// The record batches of a Parquet file held in memory, with every column as it is stored.
+#[cfg(feature = "stac-validate")]
+pub(crate) fn record_batches(bytes: Vec<u8>) -> Result<Vec<RecordBatch>> {
+    let bytes = bytes::Bytes::from(bytes);
+    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes.clone()).map_err(|e| perr(&e))?;
+    let (meta, schema) = (builder.metadata().clone(), builder.schema().clone());
+    let groups: Vec<usize> = (0..meta.num_row_groups()).collect();
+    let reader = if geoparquet_zstd::has_zstd(&meta, &groups, &ProjectionMask::all()) {
+        geoparquet_zstd::reader(bytes, &meta, &schema, ProjectionMask::all(), groups, None, 1024)
+    } else {
+        builder.build()
+    };
+    reader.map_err(|e| perr(&e))?.map(|batch| batch.map_err(|e| perr(&e))).collect()
+}
+
 /// A row group of a GeoParquet file.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RowGroupInfo {

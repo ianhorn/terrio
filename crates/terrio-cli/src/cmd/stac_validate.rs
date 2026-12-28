@@ -5,7 +5,8 @@ use terrio::{Error, Result};
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The STAC items, collections, catalogs or lists of them (such as API search results) to
+    /// The STAC items, collections, catalogs or lists of them (such as API search results, NDJSON and
+    /// STAC GeoParquet) to
     /// validate: paths, URLs or cloud objects. A local file name can have the wildcards * and ?, and
     /// @FILE reads the inputs from a text file, one per line.
     #[arg(required = true)]

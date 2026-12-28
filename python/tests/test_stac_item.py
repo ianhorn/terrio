@@ -123,6 +123,12 @@ def test_item_of_a_point_cloud(tmp_path):
     )
     assert header["properties"]["pc:count"] == 10
     assert "pc:statistics" not in header["properties"]
+    classified = terrio.create_stac_pointcloud(
+        path, datetime="2024-06-01", with_classification=True
+    )
+    classes = classified["properties"]["classification:classes"]
+    assert sum(c["count"] for c in classes) == item["properties"]["pc:count"]
+    assert terrio.validate_stac(classified)["valid"]
     plain = terrio.create_stac_pointcloud(path, datetime="2024-06-01")
     assert list(plain["properties"]) == ["datetime"]
 
@@ -145,6 +151,11 @@ def test_items_of_a_list(raster, tmp_path):
         paths, tmp_path / "items", format="folder", jobs=1, datetime="2024-06-01"
     )
     assert sorted(p.name for p in (tmp_path / "items").iterdir()) == ["a.json", "b.json"]
+
+    web = terrio.create_stac_raster(
+        paths, tmp_path / "web.ndjson", datetime="2024-06-01", asset_base_url="https://a.com/dems/"
+    )
+    assert web["features"][1]["assets"]["data"]["href"] == "https://a.com/dems/b.tif"
 
     with pytest.warns(UserWarning, match=r"no item was created of .*missing\.tif"):
         some = terrio.create_stac_raster([*paths, tmp_path / "missing.tif"], datetime="2024-06-01")

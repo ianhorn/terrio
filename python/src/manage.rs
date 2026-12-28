@@ -80,10 +80,12 @@ fn stac_options<'py>(
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
+    a_srs: Option<&str>,
     with_proj: bool,
     extensions: Option<Vec<String>>,
     asset_name: &str,
     asset_href: Option<String>,
+    asset_base_url: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
     stats: &str,
@@ -103,10 +105,12 @@ fn stac_options<'py>(
         collection,
         collection_url,
         properties,
+        assign_srs: crate::ops::srs(a_srs)?,
         projection: with_proj,
         extensions: extensions.unwrap_or_default(),
         asset_name: asset_name.into(),
         asset_href,
+        asset_base_url,
         asset_media_type,
         asset_roles: asset_roles.unwrap_or_else(|| vec!["data".into()]),
         statistics: stats.parse().map_err(crate::to_py)?,
@@ -140,12 +144,13 @@ fn stac_items<'py>(
     }
     let format = format.map(str::parse).transpose().map_err(crate::to_py)?;
     let document = with_warnings(py, || {
+        let batch = si::StacBatch { jobs, progress: None };
         let mut made = match &dst {
             Some(dst) => {
                 let format = format.map_or_else(|| si::StacItemsFormat::from_output(dst, several), Ok)?;
-                si::write_stac_items(&inputs, dst, dataset, Some(format), true, jobs, options)?
+                si::write_stac_items(&inputs, dst, dataset, Some(format), true, &batch, options)?
             }
-            None => si::create_stac_items(&inputs, dataset, jobs, options)?,
+            None => si::create_stac_items(&inputs, dataset, &batch, options)?,
         };
         if made.items.is_empty() {
             return Err(made.failures.swap_remove(0).error);
@@ -185,12 +190,18 @@ fn stac_items<'py>(
 ///     collection: The id of the item's collection.
 ///     collection_url: The href of the collection's link (by default, its id).
 ///     properties: Further properties of the item.
+///     a_srs: The CRS of the coordinates, in place of the file's (when it has none or a wrong one).
+///         Nothing is reprojected.
 ///     with_proj: Add the projection extension: the CRS, and the grid or bounds in it.
 ///     with_pointcloud: Add the pointcloud extension: the point count, the dimensions and their
 ///         statistics.
+///     with_classification: Add the classification extension: the number of points of each class, for
+///         which every point is read.
 ///     extensions: Schema URLs of further extensions.
 ///     asset_name: The key of the dataset's asset.
 ///     asset_href: The asset's href.
+///     asset_base_url: The URL of the folder the datasets are, or will be, published in, which each
+///         asset's href is made of with its file name, such as for local copies.
 ///     asset_media_type: The asset's media type (by default, the format's).
 ///     asset_roles: The asset's roles (by default, `["data"]`).
 ///     stats: With `with_pointcloud`, the statistics of each dimension: `"exact"`, from every point,
@@ -205,7 +216,7 @@ fn stac_items<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, a_srs=None, with_proj=false, with_pointcloud=false, with_classification=false, extensions=None, asset_name="data", asset_href=None, asset_base_url=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_pointcloud<'py>(
     py: Python<'py>,
@@ -220,11 +231,14 @@ fn create_stac_pointcloud<'py>(
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
+    a_srs: Option<&str>,
     with_proj: bool,
     with_pointcloud: bool,
+    with_classification: bool,
     extensions: Option<Vec<String>>,
     asset_name: &str,
     asset_href: Option<String>,
+    asset_base_url: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
     stats: &str,
@@ -240,10 +254,12 @@ fn create_stac_pointcloud<'py>(
         collection,
         collection_url,
         properties,
+        a_srs,
         with_proj,
         extensions,
         asset_name,
         asset_href,
+        asset_base_url,
         asset_media_type,
         asset_roles,
         stats,
@@ -251,6 +267,7 @@ fn create_stac_pointcloud<'py>(
         geom_precision,
     )?;
     options.pointcloud = with_pointcloud;
+    options.classification = with_classification;
     stac_items(py, src, dst, format, terrio::stac_items::StacDataset::PointCloud, jobs, &options)
 }
 
@@ -277,12 +294,16 @@ fn create_stac_pointcloud<'py>(
 ///     collection: The id of the item's collection.
 ///     collection_url: The href of the collection's link (by default, its id).
 ///     properties: Further properties of the item.
+///     a_srs: The CRS of the coordinates, in place of the file's (when it has none or a wrong one).
+///         Nothing is reprojected.
 ///     with_proj: Add the projection extension: the CRS, and the grid or bounds in it.
 ///     with_raster: Add the raster extension: the bands' scale, offset and sampling.
 ///     with_eo: Add the EO extension: the bands' common names and the cloud cover.
 ///     extensions: Schema URLs of further extensions.
 ///     asset_name: The key of the dataset's asset.
 ///     asset_href: The asset's href.
+///     asset_base_url: The URL of the folder the datasets are, or will be, published in, which each
+///         asset's href is made of with its file name, such as for local copies.
 ///     asset_media_type: The asset's media type (by default, the format's).
 ///     asset_roles: The asset's roles (by default, `["data"]`).
 ///     stats: The statistics of each band: `"exact"`, from every pixel (best for elevations);
@@ -297,7 +318,7 @@ fn create_stac_pointcloud<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, format=None, jobs=None, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, a_srs=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_base_url=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_raster<'py>(
     py: Python<'py>,
@@ -312,12 +333,14 @@ fn create_stac_raster<'py>(
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
+    a_srs: Option<&str>,
     with_proj: bool,
     with_raster: bool,
     with_eo: bool,
     extensions: Option<Vec<String>>,
     asset_name: &str,
     asset_href: Option<String>,
+    asset_base_url: Option<String>,
     asset_media_type: Option<String>,
     asset_roles: Option<Vec<String>>,
     stats: &str,
@@ -333,10 +356,12 @@ fn create_stac_raster<'py>(
         collection,
         collection_url,
         properties,
+        a_srs,
         with_proj,
         extensions,
         asset_name,
         asset_href,
+        asset_base_url,
         asset_media_type,
         asset_roles,
         stats,
@@ -360,7 +385,8 @@ fn create_stac_raster<'py>(
 /// against the JSON Schemas of its STAC version and of each extension it declares.
 ///
 /// Args:
-///     src: The path or URL of a STAC document, or the document as a dict, such as the item that
+///     src: The path or URL of a STAC document (JSON, or items as newline-delimited JSON or STAC
+///         GeoParquet), or the document as a dict, such as the item that
 ///         `create_stac_raster` returns.
 ///     check_links: Also check that the assets and links exist, reading one byte of each remote
 ///         file. The relative ones of a dict are looked for in the current directory.

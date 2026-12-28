@@ -6,8 +6,9 @@
 //! `terrio stac`: the STAC Item of a raster, as `rio stac` creates it, and of a point cloud, and the
 //! validation of STAC documents (`stac_validate.rs`).
 
+use std::io::IsTerminal;
 use terrio::stac_item::{ItemStatistics, StacItemOptions};
-use terrio::stac_items::{StacDataset, StacItems, StacItemsFormat, create_stac_items, write_stac_items};
+use terrio::stac_items::{StacBatch, StacDataset, StacItems, StacItemsFormat, create_stac_items, write_stac_items};
 use terrio::{Error, Result};
 
 #[derive(clap::Args)]
@@ -22,7 +23,7 @@ enum Command {
     /// Create the STAC Items of point clouds.
     ///
     /// Describes its footprint and date in STAC 1.1, from its header. `--with-pointcloud` adds the
-    /// point count, dimensions and statistics, `--with-proj` the CRS. Prints the items, or
+    /// point count, dimensions and statistics, `--with-classification` the points of each class, `--with-proj` the CRS. Prints the items, or
     /// writes them with `-o` as GeoJSON, NDJSON, STAC GeoParquet or a folder.
     #[command(name = "pointcloud")]
     PointCloud(PointCloudArgs),
@@ -126,9 +127,14 @@ struct PointCloudArgs {
     /// it, only the header is read.
     #[arg(long)]
     with_pointcloud: bool,
-    /// The dimensions' statistics in the pointcloud extension: from every point, or none.
-    #[arg(long, value_enum, default_value_t = PointStats::Exact, requires_if("exact", "with_pointcloud"))]
-    stats: PointStats,
+    /// Add the classification extension: how many points are ground, buildings and each other class.
+    /// Every point is read.
+    #[arg(long)]
+    with_classification: bool,
+    /// The dimensions' statistics in the pointcloud extension: from every point (the default), or
+    /// none.
+    #[arg(long, value_enum)]
+    stats: Option<PointStats>,
     #[command(flatten)]
     item: ItemArgs,
 }
@@ -196,6 +202,10 @@ struct ItemArgs {
     /// A property to add to the item (repeat for several). The value is read as JSON, else as text.
     #[arg(long = "property", short = 'p', value_name = "NAME=VALUE")]
     properties: Vec<String>,
+    /// The CRS of the coordinates, in place of the file's (when it has none or a wrong one). Nothing
+    /// is reprojected.
+    #[arg(long, value_name = "CRS")]
+    a_srs: Option<String>,
     /// Add the projection extension: the CRS, and the grid or bounds in it.
     #[arg(long)]
     with_proj: bool,
@@ -208,6 +218,10 @@ struct ItemArgs {
     /// The asset's link. By default, the dataset's location.
     #[arg(long, value_name = "HREF")]
     asset_href: Option<String>,
+    /// The URL of the folder the datasets are, or will be, published in: each asset links to it and
+    /// its file name. For local copies, of one dataset or many.
+    #[arg(long, value_name = "URL", conflicts_with = "asset_href")]
+    asset_base_url: Option<String>,
     /// The asset's media type. By default, that of the dataset's format.
     #[arg(long, value_name = "TYPE")]
     asset_media_type: Option<String>,
@@ -230,7 +244,16 @@ fn run_raster(a: RasterArgs) -> Result<()> {
 }
 
 fn run_pointcloud(a: PointCloudArgs) -> Result<()> {
-    let options = StacItemOptions { datetime: a.datetime, statistics: a.stats.into(), pointcloud: a.with_pointcloud, ..Default::default() };
+    if matches!(a.stats, Some(PointStats::Exact)) && !a.with_pointcloud {
+        return Err(Error::InvalidArgument("--stats exact is of the pointcloud extension: add --with-pointcloud".into()));
+    }
+    let options = StacItemOptions {
+        datetime: a.datetime,
+        statistics: a.stats.map(Into::into).unwrap_or_default(),
+        pointcloud: a.with_pointcloud,
+        classification: a.with_classification,
+        ..Default::default()
+    };
     create_items(a.inputs, options, a.item, StacDataset::PointCloud)
 }
 
@@ -255,10 +278,12 @@ fn create_items(given: Vec<String>, kind: StacItemOptions, a: ItemArgs, dataset:
         collection: a.collection,
         collection_url: a.collection_url,
         properties,
+        assign_srs: super::srs(&a.a_srs)?,
         projection: a.with_proj,
         extensions: a.extensions,
         asset_name: a.asset_name,
         asset_href: a.asset_href,
+        asset_base_url: a.asset_base_url,
         asset_media_type: a.asset_media_type,
         asset_roles: a.asset_roles,
         densify: a.densify_geom as usize,
@@ -266,10 +291,25 @@ fn create_items(given: Vec<String>, kind: StacItemOptions, a: ItemArgs, dataset:
         ..kind
     };
     let jobs = a.jobs.and_then(|n| std::num::NonZeroUsize::new(n as usize));
+    // A count of the datasets done, on a terminal, over itself at most ten times a second.
+    let shown = std::sync::Mutex::new(None::<std::time::Instant>);
+    let show = |done: usize, of: usize| {
+        let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+        if done == of || shown.is_none_or(|t| t.elapsed().as_millis() >= 100) {
+            *shown = Some(std::time::Instant::now());
+            eprint!("\r{done} of {of}");
+            if done == of {
+                // Clears the count, for what follows.
+                eprint!("\r{:40}\r", "");
+            }
+        }
+    };
+    let progress: Option<&(dyn Fn(usize, usize) + Sync)> = (inputs.len() > 1 && std::io::stderr().is_terminal()).then_some(&show);
+    let batch = StacBatch { jobs, progress };
     let made = match &a.output {
         Some(output) => {
             let format = format.map_or_else(|| StacItemsFormat::from_output(output, several), Ok)?;
-            super::quiet(|| write_stac_items(&inputs, output, dataset, Some(format), a.overwrite, jobs, &options))?
+            super::quiet(|| write_stac_items(&inputs, output, dataset, Some(format), a.overwrite, &batch, &options))?
         }
         None if matches!(format, Some(StacItemsFormat::GeoParquet | StacItemsFormat::Folder)) => {
             return Err(Error::InvalidArgument("this format is not printed: give --output".into()));
@@ -277,7 +317,7 @@ fn create_items(given: Vec<String>, kind: StacItemOptions, a: ItemArgs, dataset:
         None if several && format == Some(StacItemsFormat::Item) => {
             return Err(Error::InvalidArgument("the format 'item' is for one dataset: use geojson for several".into()));
         }
-        None => super::quiet(|| create_stac_items(&inputs, dataset, jobs, &options))?,
+        None => super::quiet(|| create_stac_items(&inputs, dataset, &batch, &options))?,
     };
     let StacItems { items, mut failures } = made;
     // The one dataset's error is the command's.

@@ -500,13 +500,18 @@ a text file of them (`@tiles.txt`). The output's name gives its format, or `--fo
 terrio stac raster 'dems/*.tif' -o dems.parquet --datetime 2026-01-01 --with-proj
 terrio stac pointcloud @tiles.txt -o tiles.ndjson --with-pointcloud
 terrio stac raster dems/a.tif dems/b.tif -o items/
+terrio stac raster 'dems/*.tif' -o dems.parquet --asset-base-url https://example.com/dems/
 ```
 
 - Options such as `--datetime` apply to every item; `--id` and `--asset-href` are for one dataset.
+- `--asset-base-url URL` links each asset to that folder and its file name, instead of the local file: for
+  items made from local copies of files that are, or will be, published.
 - A dataset that cannot be described does not keep the others from being written: it is listed at the end,
   and the exit status is 1. Nothing is written when all fail.
 - A wildcard or list makes a collection even when it names one dataset. Without `-o`, the ItemCollection,
   or with `--format ndjson` its lines, are printed.
+- A GeoParquet column has one type. Where the units of `proj:projjson` are names (`"degree"`) and objects,
+  all are written as objects, which is the same CRS.
 - STAC GeoParquet has a row per item, with its properties as columns, its times as timestamps, and its
   assets and links as nested columns. An item reads back with the fields that other items have as null.
   A field with values of several types, such as a `nodata` of `-9999` and `"nan"`, is written as text,
@@ -515,13 +520,13 @@ terrio stac raster dems/a.tif dems/b.tif -o items/
 #### Speed and memory
 
 `--jobs N` (`-j N`) sets how many datasets are read at once. The items and their order are the same at
-any setting.
+any setting. On a terminal, a count of the datasets done is shown.
 
 | Read | Default jobs | Memory to allow per job |
 | --- | --- | --- |
 | Headers only (`--stats none`, or point clouds without `--with-pointcloud`) | 8 | 0.1 GB |
 | Every pixel of tiled GeoTIFFs | 8, or the cores if fewer | 0.25 GB |
-| Every point of LAS, LAZ, COPC or PLY files | one per core | 0.25 GB |
+| Every point (`--with-pointcloud`, `--with-classification`) of LAS, LAZ, COPC or PLY files | one per core | 0.25 GB |
 | Every point of E57 files | 1 | the size of the file |
 
 These figures include reading every point or pixel for the statistics. LAZ files are read in pieces, on
@@ -548,11 +553,12 @@ terrio stac pointcloud https://example.com/tile.copc.laz --datetime 2024-06-01 \
 
 `stac pointcloud` creates the [STAC](https://stacspec.org) 1.1 Item of one point cloud (LAS, LAZ,
 COPC, EPT, PLY or E57): its footprint in longitude and latitude, its date and its link, from the
-header. A remote LAS or LAZ file that is not COPC is downloaded whole. Two options add extensions:
+header. A remote LAS or LAZ file that is not COPC is downloaded whole. Three options add extensions:
 
 | Option | Adds |
 |---|---|
 | `--with-pointcloud` | `pc:count`, `pc:type` (`lidar`; `--property pc:type=eopc` replaces it), `pc:schemas`, the dimensions under PDAL's names, and `pc:statistics` |
+| `--with-classification` | `classification:classes`, the number of points of each class (ground, building...) and their percentage; every point is read |
 | `--with-proj` | the CRS, and the bounds in it with the heights (`proj:bbox`) |
 
 Every point is read for `pc:statistics`, as `pdal info --stac` does: each dimension's count, minimum,
@@ -563,7 +569,7 @@ An item from the header alone is valid STAC, with the footprint, CRS, point coun
 find and download tiles. Give `--datetime` for LAS and LAZ files that are not COPC, whose header has only
 the file's creation date. The statistics let a tile be judged without downloading it: its range of
 elevations (and stray points), when it was flown, its intensities. Those of codes, such as the average
-`Classification`, have no meaning beyond their range, and the points of each class are not counted.
+`Classification`, have no meaning beyond their range: `--with-classification` counts each class.
 
 - `--datetime` takes a date-time, a date, or `START/END`; without an offset it is UTC. By default it
   is the time of the first and last points, from the statistics (`--with-pointcloud`) or a COPC
@@ -624,12 +630,15 @@ does not say which was used. A raster of at most 1024 x 1024 pixels is always re
   (`data`), `--asset-media-type` (by default the format's; COGs are recognized), `--collection`,
   `--collection-url`, `--property NAME=VALUE` (a JSON value, else text) and `--extension URL`,
   which declares another extension, such as that of a property.
+- `--a-srs CRS` gives the CRS of the coordinates, in place of the file's, for files with none or a wrong
+  one: `--a-srs EPSG:3089+6360` also gives the vertical CRS. Nothing is reprojected and the files are not
+  changed. It applies to every input.
 - `--densify-geom N` adds N points along each edge of the footprint, for edges curved in longitude and
   latitude; `--geom-precision` rounds its coordinates.
 
 A footprint that crosses the antimeridian is a MultiPolygon cut there, and one around a pole reaches
 it. A raster without a CRS or geotransform (one with only ground control points included) gets a null
-geometry and a warning, where `rio stac` gives the whole world. Histograms are not written.
+geometry and a warning, where `rio stac` gives the whole world: give the CRS with `--a-srs`. Histograms are not written.
 
 ### stac validate
 
@@ -646,9 +655,11 @@ is, as `features[3].properties.datetime`. The exit status is 1 when a document i
 be read.
 
 - The schemas of STAC 1.0.0 and 1.1.0 and of the extensions that `stac raster` and `stac pointcloud`
-  write (projection, raster, EO and pointcloud 2.0.0) are part of terrio, so their items are validated
+  write (projection, raster, EO, pointcloud and classification 2.0.0) are part of terrio, so their items are validated
   offline. Others are downloaded from the URL that the document declares; one that cannot be is an error.
 - Inputs can have wildcards or be listed in a file, `@items.txt`, as for [`warp`](#warp).
+- Newline-delimited JSON and STAC GeoParquet are validated as lists of their items. Fields that are null in
+  a GeoParquet file are taken as absent.
 - `--check-links` also checks that each asset and link exists, local or remote, from one byte of it.
   A remote document's assets that would be read with your credentials are left unchecked, with a warning,
   unless `TERRIO_STAC_ALLOW_CREDENTIALED_ASSETS=YES`.

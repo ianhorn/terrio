@@ -4840,6 +4840,10 @@ test("stacItem describes a point cloud", { skip: needs("pointcloud") }, () => {
   assert.equal(item.properties["proj:code"], "EPSG:32617");
   assert.equal(item.assets.data.type, "application/vnd.las");
   assert.equal(item.properties["pc:statistics"][2].average, 4.5);
+  const moved = file.stacItem("a.las", {datetime: "2024-06-01", withProj: true, aSrs: "EPSG:32618"});
+  assert.equal(moved.properties["proj:code"], "EPSG:32618");
+  const classes = file.stacItem("a.las", {datetime: "2024-06-01", withClassification: true}).properties["classification:classes"];
+  assert.equal(classes.reduce((n, c) => n + c.count, 0), item.properties["pc:count"]);
   const header = file.stacItem("a.las", {datetime: "2024-06-01", withPointcloud: true, stats: "none"});
   assert.deepEqual([header.properties["pc:count"], header.properties["pc:statistics"]], [10, undefined]);
   assert.deepEqual(Object.keys(file.stacItem("a.las", {datetime: "2024-06-01"}).properties), ["datetime"]);

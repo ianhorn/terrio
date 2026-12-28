@@ -3,7 +3,7 @@
 //! What a STAC Item says of a point cloud: the pointcloud 2.0 extension's fields, the CRS and
 //! bounds, and the time of its points.
 
-use super::info::{DimensionStatistics, PointStatistics, point_cloud_info};
+use super::info::{DimensionStatistics, PointStatistics, class_name, point_cloud_info};
 use super::stac_fields::{las_crs, schemas};
 use super::{PointCloudReader, names};
 use crate::drivers::vector::datetime::parse_date;
@@ -43,7 +43,10 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
         ItemStatistics::Sample => {
             return Err(Error::Unsupported("the statistics of a point cloud are not sampled: exact or none".into()));
         }
-        ItemStatistics::Exact if options.pointcloud => point_cloud_info(reader, true)?.statistics,
+        ItemStatistics::None if options.classification => {
+            return Err(Error::InvalidArgument("the points of each class are counted from every point: leave out stats none".into()));
+        }
+        ItemStatistics::Exact if options.reads_points() => point_cloud_info(reader, true)?.statistics,
         ItemStatistics::Exact | ItemStatistics::None => None,
     };
     let mut properties = times(options, "point cloud", || {
@@ -59,12 +62,23 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
         if !list.is_empty() {
             properties.insert("pc:statistics".into(), json!(list));
         }
+        let classes = classes_of(&s.classification_counts);
+        if !classes.is_empty() {
+            properties.insert("classification:classes".into(), json!(classes));
+        }
     }
     if !schemas.is_empty() {
         properties.insert("pc:schemas".into(), json!(schemas));
     }
-    let crs = las_crs(reader);
-    crs_properties(&mut properties, &crs.with_vertical(&crs.horizontal));
+    // With and without the vertical CRS that the file declares.
+    let (full, crs) = match &options.assign_srs {
+        Some(crs) => (crs.clone(), crs.clone()),
+        None => {
+            let crs = las_crs(reader);
+            (crs.with_vertical(&crs.horizontal), crs.horizontal)
+        }
+    };
+    crs_properties(&mut properties, &full);
     let ([x0, y0, z0], [x1, y1, z1]) = (header.min, header.max);
     let bounded = header.point_count > 0 && [x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) && x0 <= x1 && y0 <= y1 && z0 <= z1;
     if bounded {
@@ -82,9 +96,22 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
         bands: None,
         media_type,
         // The horizontal bounds, as a grid of one cell.
-        grid: (bounded && !crs.horizontal.is_geocentric()).then_some(([x0, x1 - x0, 0.0, y1, 0.0, y0 - y1], [1, 1])),
-        crs: crs.horizontal,
+        grid: (bounded && !crs.is_geocentric()).then_some(([x0, x1 - x0, 0.0, y1, 0.0, y0 - y1], [1, 1])),
+        crs,
     })
+}
+
+/// `classification:classes`: the points of each class, and their share of all in percent.
+fn classes_of(counts: &[(u8, u64)]) -> Vec<Value> {
+    let total: u64 = counts.iter().map(|(_, n)| n).sum();
+    let entry = |&(class, count): &(u8, u64)| {
+        let name = match class_name(class) {
+            "user defined" => format!("class_{class}"),
+            name => name.replace(' ', "_"),
+        };
+        json!({ "value": class, "name": name, "count": count, "percentage": count as f64 / total as f64 * 100.0 })
+    };
+    counts.iter().map(entry).collect()
 }
 
 /// `pc:statistics`: the dimensions' statistics, under the names and in the order of `schemas`. The

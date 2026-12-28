@@ -31,6 +31,7 @@ pub const STAC_VERSION: &str = "1.1.0";
 const PROJECTION: &str = "https://stac-extensions.github.io/projection/v2.0.0/schema.json";
 const RASTER: &str = "https://stac-extensions.github.io/raster/v2.0.0/schema.json";
 const EO: &str = "https://stac-extensions.github.io/eo/v2.0.0/schema.json";
+const CLASSIFICATION: &str = "https://stac-extensions.github.io/classification/v2.0.0/schema.json";
 const POINTCLOUD: &str = "https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json";
 
 /// How far, in degrees, a longitude may pass the antimeridian by rounding alone.
@@ -89,6 +90,9 @@ pub struct StacItemOptions {
     /// Properties added to the item's, replacing those of the same name. The item's times are
     /// given by `datetime` instead.
     pub properties: Map<String, Value>,
+    /// The CRS of the coordinates, in place of the one that the dataset has, if any. Nothing is
+    /// reprojected. For a dataset with none or a wrong one.
+    pub assign_srs: Option<SpatialRef>,
     /// Adds the projection extension's fields: the CRS, and the grid or bounds in it.
     pub projection: bool,
     /// Adds the raster extension's fields to the bands of a raster: scale, offset and sampling.
@@ -98,6 +102,9 @@ pub struct StacItemOptions {
     /// Adds the pointcloud extension's fields to a point cloud: its point count, dimensions and
     /// statistics. Without it, `statistics` has no effect and only the header is read.
     pub pointcloud: bool,
+    /// Adds the classification extension's fields to a point cloud: the points of each class, for
+    /// which every point is read.
+    pub classification: bool,
     /// Schema URLs of further extensions, such as those of `properties`.
     pub extensions: Vec<String>,
     /// The key of the dataset's asset.
@@ -105,6 +112,9 @@ pub struct StacItemOptions {
     /// The asset's href. By default, the dataset's location (relative to the item when
     /// [`write_stac_raster`] writes it).
     pub asset_href: Option<String>,
+    /// The folder that the datasets are, or will be, published in, such as `https://example.com/dems/`:
+    /// the asset's href is this and the dataset's file name. For items of local copies.
+    pub asset_base_url: Option<String>,
     /// The asset's media type. By default, that of the dataset's format, when it has one.
     pub asset_media_type: Option<String>,
     /// The asset's roles.
@@ -118,6 +128,14 @@ pub struct StacItemOptions {
     pub precision: Option<u8>,
 }
 
+impl StacItemOptions {
+    /// Whether every point of a point cloud is read.
+    #[cfg(feature = "pointcloud")]
+    pub(crate) fn reads_points(&self) -> bool {
+        self.statistics == ItemStatistics::Exact && (self.pointcloud || self.classification)
+    }
+}
+
 impl Default for StacItemOptions {
     fn default() -> Self {
         Self {
@@ -128,13 +146,16 @@ impl Default for StacItemOptions {
             collection: None,
             collection_url: None,
             properties: Map::new(),
+            assign_srs: None,
             projection: false,
             raster: false,
             eo: false,
             pointcloud: false,
+            classification: false,
             extensions: Vec::new(),
             asset_name: "data".into(),
             asset_href: None,
+            asset_base_url: None,
             asset_media_type: None,
             asset_roles: vec!["data".into()],
             statistics: ItemStatistics::default(),
@@ -220,6 +241,7 @@ fn write(path: &str, output: &str, options: &StacItemOptions, create: fn(&str, &
 /// href.
 pub(crate) fn link_from(folder: &std::path::Path, path: &str, options: &mut StacItemOptions) {
     if options.asset_href.is_none()
+        && options.asset_base_url.is_none()
         && let Location::Local(input) = Location::parse(&asset_location(path))
         && let Ok(input) = std::fs::canonicalize(input)
     {
@@ -250,8 +272,8 @@ pub(crate) struct Described {
 /// default id and asset href.
 pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOptions) -> Result<Value> {
     check(options)?;
-    if options.pointcloud {
-        return Err(Error::InvalidArgument("the pointcloud extension is not for rasters".into()));
+    if options.pointcloud || options.classification {
+        return Err(Error::InvalidArgument("the pointcloud and classification extensions are not for rasters".into()));
     }
     let mut properties = times(options, "raster", || {
         let recorded = |(key, domain)| raster.metadata_item(key, domain).and_then(|v| instant(&v));
@@ -266,7 +288,7 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
         pixels = sampled;
     }
     let header = raster.header();
-    let crs = raster.crs();
+    let crs = options.assign_srs.clone().unwrap_or_else(|| raster.crs());
     let placed = raster.has_geo_transform();
 
     crs_properties(&mut properties, &crs);
@@ -323,6 +345,14 @@ pub(crate) fn check(options: &StacItemOptions) -> Result<()> {
     if options.collection_url.is_some() && options.collection.is_none() {
         return Err(Error::InvalidArgument("a collection URL needs the collection's id".into()));
     }
+    if let Some(base) = &options.asset_base_url {
+        if options.asset_href.is_some() {
+            return Err(Error::InvalidArgument("give the asset's href or its base URL, not both".into()));
+        }
+        if base.is_empty() || base.contains(['?', '#']) {
+            return Err(Error::InvalidArgument("the asset's base URL is a folder's, without a query or fragment".into()));
+        }
+    }
     if options.densify > MAX_DENSIFY {
         return Err(Error::InvalidArgument(format!("at most {MAX_DENSIFY} points are added along each edge of a footprint")));
     }
@@ -333,7 +363,11 @@ pub(crate) fn check(options: &StacItemOptions) -> Result<()> {
 fn assemble(described: Described, location: &str, options: &StacItemOptions) -> Result<Value> {
     let asset_location = asset_location(location);
     let id = options.id.clone().unwrap_or_else(|| file_stem(&asset_location));
-    let href = options.asset_href.clone().unwrap_or(asset_location);
+    let href = match (&options.asset_href, &options.asset_base_url) {
+        (Some(href), _) => href.clone(),
+        (None, Some(base)) => published(base, &asset_location)?,
+        (None, None) => forward_slashes(asset_location),
+    };
     for (what, value) in [("id", &id), ("asset name", &options.asset_name), ("asset href", &href)] {
         if value.is_empty() {
             return Err(Error::InvalidArgument(format!("the item's {what} is empty: give one")));
@@ -345,6 +379,7 @@ fn assemble(described: Described, location: &str, options: &StacItemOptions) -> 
         ("raster:", RASTER, options.raster),
         ("eo:", EO, options.eo),
         ("pc:", POINTCLOUD, options.pointcloud),
+        ("classification:", CLASSIFICATION, options.classification),
     ];
     let mut extensions = Vec::new();
     for (prefix, url, wanted) in known {
@@ -418,6 +453,42 @@ pub(crate) fn asset_location(location: &str) -> String {
         Some(dataset) => format!("{}/ept.json", dataset.trim_end_matches('/')),
         None => location.to_string(),
     }
+}
+
+/// `location` as a link, in which a Windows path cannot have backslashes.
+fn forward_slashes(location: String) -> String {
+    if cfg!(windows) && !location.contains("://") && !location.starts_with(r"\\?\") { location.replace('\\', "/") } else { location }
+}
+
+/// The URL of the dataset at `location` once it is in the folder `base`. An EPT dataset is a folder.
+fn published(base: &str, location: &str) -> Result<String> {
+    let is_url = location.contains("://");
+    let path = if is_url { location.split(['?', '#']).next().unwrap_or(location) } else { location };
+    let separators: &[char] = if is_url || !cfg!(windows) { &['/'] } else { &['/', '\\'] };
+    let mut parts = path.rsplit(separators);
+    let mut name = parts.next().unwrap_or_default().to_string();
+    if name == "ept.json" {
+        let folder = parts.next().filter(|f| !matches!(*f, "" | "." | ".."));
+        let folder = folder.ok_or_else(|| Error::InvalidArgument("the EPT dataset's folder has no name: give the asset's href".into()))?;
+        name = format!("{folder}/{name}");
+    }
+    if name.is_empty() {
+        return Err(Error::InvalidArgument("a base URL needs a dataset with a file name: give the asset's href".into()));
+    }
+    // The names of local files are not encoded, and those in the keys of object stores never are.
+    let web = ["http://", "https://"].iter().any(|s| base.get(..s.len()).is_some_and(|b| b.eq_ignore_ascii_case(s)));
+    if web && !is_url {
+        let mut encoded = String::new();
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~/!$&'()*+,;=:@".contains(&b) {
+                encoded.push(b.into());
+            } else {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+        name = encoded;
+    }
+    Ok(format!("{}/{name}", base.trim_end_matches('/')))
 }
 
 /// A location's file name without its last extension, or the folder's name of an EPT dataset.
@@ -737,4 +808,29 @@ fn clip(ring: &[(f64, f64)], inside: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
 
 fn signed_area(ring: &[(f64, f64)]) -> f64 {
     ring.windows(2).map(|s| s[0].0 * s[1].1 - s[1].0 * s[0].1).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_paths_are_linked_with_forward_slashes() {
+        let link = |location: &str| super::forward_slashes(location.into());
+        assert_eq!(link(r"C:\a\b.tif"), if cfg!(windows) { "C:/a/b.tif" } else { r"C:\a\b.tif" });
+        assert_eq!(link(r"https://example.com/a\b.tif"), r"https://example.com/a\b.tif");
+    }
+
+    #[test]
+    fn a_base_url_is_joined_to_the_file_name() {
+        for (base, location, href) in [
+            ("https://a.com/dems", "tiles/a.tif", "https://a.com/dems/a.tif"),
+            ("https://a.com/dems/", "a b#1%.tif", "https://a.com/dems/a%20b%231%25.tif"),
+            ("s3://bucket/dems/", "x/a b.tif", "s3://bucket/dems/a b.tif"),
+            ("https://a.com", "https://b.com/x/a%20b.tif?sig=1", "https://a.com/a%20b.tif"),
+            ("https://a.com", "data/tiles/ept.json", "https://a.com/tiles/ept.json"),
+        ] {
+            assert_eq!(super::published(base, location).unwrap(), href);
+        }
+        assert!(super::published("https://a.com", "").is_err());
+        assert!(super::published("https://a.com", "ept.json").is_err());
+    }
 }

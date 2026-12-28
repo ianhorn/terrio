@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The rasters read at the same time, and the datasets of which only the header is.
 const READ_AT_ONCE: usize = 8;
@@ -50,7 +51,7 @@ impl StacDataset {
             Self::Raster => READ_AT_ONCE,
             // An E57 file's points are held in memory, about as large as the file.
             #[cfg(feature = "pointcloud")]
-            Self::PointCloud if whole && options.pointcloud => {
+            Self::PointCloud if options.reads_points() => {
                 let e57 = |input: &String| input.split(['?', '#']).next().unwrap_or(input).to_ascii_lowercase().ends_with(".e57");
                 if inputs.iter().any(e57) { 1 } else { crate::par::threads() }
             }
@@ -58,6 +59,16 @@ impl StacDataset {
             Self::PointCloud => READ_AT_ONCE,
         }
     }
+}
+
+/// How several datasets are described.
+#[derive(Clone, Copy, Default)]
+pub struct StacBatch<'a> {
+    /// The datasets read at once. By default, up to 8, or for the statistics of point clouds one per
+    /// core, but one at a time with E57 files, each of which is held in memory.
+    pub jobs: Option<NonZeroUsize>,
+    /// Called as each dataset is done, from any thread, with how many are and how many there are.
+    pub progress: Option<&'a (dyn Fn(usize, usize) + Sync)>,
 }
 
 /// How items are written.
@@ -140,17 +151,9 @@ impl StacItems {
 
 /// Creates the items of `inputs`. One that cannot be described does not keep the others from being:
 /// it is among [`StacItems::failures`].
-///
-/// `jobs` datasets are read at once. By default, up to 8, or for the statistics of point clouds one per
-/// core, but one at a time with E57 files, each of which is held in memory.
-pub fn create_stac_items(
-    inputs: &[String],
-    dataset: StacDataset,
-    jobs: Option<NonZeroUsize>,
-    options: &StacItemOptions,
-) -> Result<StacItems> {
+pub fn create_stac_items(inputs: &[String], dataset: StacDataset, batch: &StacBatch, options: &StacItemOptions) -> Result<StacItems> {
     check_inputs(inputs, options)?;
-    describe(inputs, dataset, jobs, options, |_, input| dataset.create(input, options))
+    describe(inputs, dataset, batch, options, |_, input| dataset.create(input, options))
 }
 
 /// [`create_stac_items`], written to the local file or folder `output`, whose name gives the format
@@ -162,7 +165,7 @@ pub fn write_stac_items(
     dataset: StacDataset,
     format: Option<StacItemsFormat>,
     overwrite: bool,
-    jobs: Option<NonZeroUsize>,
+    batch: &StacBatch,
     options: &StacItemOptions,
 ) -> Result<StacItems> {
     check_inputs(inputs, options)?;
@@ -206,7 +209,7 @@ pub fn write_stac_items(
     if is_folder {
         std::fs::create_dir_all(folder)?;
     }
-    let made = describe(inputs, dataset, jobs, options, |i, input| {
+    let made = describe(inputs, dataset, batch, options, |i, input| {
         let mut options = options.clone();
         link_from(folder, input, &mut options);
         let item = dataset.create(input, &options)?;
@@ -277,12 +280,20 @@ fn item_files(inputs: &[String], folder: &Path, options: &StacItemOptions) -> Re
 fn describe(
     inputs: &[String],
     dataset: StacDataset,
-    jobs: Option<NonZeroUsize>,
+    batch: &StacBatch,
     options: &StacItemOptions,
     create: impl Fn(usize, &str) -> Result<Value> + Sync,
 ) -> Result<StacItems> {
-    let jobs = jobs.map_or_else(|| dataset.jobs(inputs, options), NonZeroUsize::get);
-    let results = crate::par::map_waiting(inputs.len(), jobs, |i| Ok(crate::warnings::capture(|| create(i, &inputs[i]))))?;
+    let done = AtomicUsize::new(0);
+    let jobs = batch.jobs.map_or_else(|| dataset.jobs(inputs, options), NonZeroUsize::get);
+    let results = crate::par::map_waiting(inputs.len(), jobs, |i| {
+        let result = crate::warnings::capture(|| create(i, &inputs[i]));
+        let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(progress) = batch.progress {
+            progress(done, inputs.len());
+        }
+        Ok(result)
+    })?;
     let mut out = StacItems::default();
     for (input, (result, warnings)) in inputs.iter().zip(results) {
         warnings.into_iter().for_each(crate::warnings::warn);
@@ -315,5 +326,17 @@ mod tests {
             // Reading headers waits on disks and servers, not on cores.
             assert_eq!(StacDataset::PointCloud.jobs(&laz, &Default::default()), READ_AT_ONCE);
         });
+    }
+    #[test]
+    fn progress_counts_every_dataset() {
+        let inputs = ["no1.tif", "no2.tif", "no3.tif"].map(String::from);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let progress = |done, of| seen.lock().unwrap().push((done, of));
+        let batch = StacBatch { progress: Some(&progress), ..Default::default() };
+        let made = create_stac_items(&inputs, StacDataset::Raster, &batch, &Default::default()).unwrap();
+        assert_eq!(made.failures.len(), 3);
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort_unstable();
+        assert_eq!(seen, [(1, 3), (2, 3), (3, 3)]);
     }
 }

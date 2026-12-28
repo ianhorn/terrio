@@ -41,6 +41,7 @@ static SCHEMAS: &[(&str, &str)] = schemas![
     "schemas.stacspec.org/v1.1.0/item-spec/json-schema/item.json",
     "schemas.stacspec.org/v1.1.0/item-spec/json-schema/licensing.json",
     "schemas.stacspec.org/v1.1.0/item-spec/json-schema/provider.json",
+    "stac-extensions.github.io/classification/v2.0.0/schema.json",
     "stac-extensions.github.io/eo/v2.0.0/schema.json",
     "stac-extensions.github.io/pointcloud/v2.0.0/schema.json",
     "stac-extensions.github.io/projection/v2.0.0/schema.json",
@@ -101,7 +102,8 @@ pub struct StacValidation {
     pub links_checked: Option<usize>,
 }
 
-/// Validates the STAC document at `location`, local or remote. Of a list in pages, such as search
+/// Validates the STAC document at `location`, local or remote: JSON, or items as newline-delimited JSON
+/// or STAC GeoParquet. Of a list in pages, such as search
 /// results, this page is validated.
 ///
 /// ```no_run
@@ -118,9 +120,27 @@ pub struct StacValidation {
 /// [`StacValidation::valid`].
 pub fn validate_stac(location: &str, options: &StacValidationOptions) -> Result<StacValidation> {
     let (bytes, location) = crate::stac::fetch_document(location)?;
-    let document = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-        .map_err(|e| Error::InvalidData(format!("STAC: {}: {e}", shown_location(&location))))?;
+    let document = parse(bytes).map_err(|e| Error::InvalidData(format!("STAC: {}: {e}", shown_location(&location))))?;
     validate_stac_document(&document, &location, options)
+}
+
+/// A document's JSON, or an ItemCollection of the items of STAC GeoParquet or newline-delimited JSON.
+fn parse(bytes: Vec<u8>) -> std::result::Result<Value, String> {
+    let collection = |items: Vec<Value>| serde_json::json!({ "type": "FeatureCollection", "features": items });
+    if bytes.starts_with(b"PAR1") {
+        #[cfg(feature = "parquet")]
+        return crate::stac_geoparquet::from_bytes(bytes).map(collection).map_err(|e| e.to_string());
+        #[cfg(not(feature = "parquet"))]
+        return Err("STAC GeoParquet needs terrio's 'parquet' feature".into());
+    }
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let mut values = serde_json::Deserializer::from_slice(text).into_iter::<Value>();
+    let first = values.next().unwrap_or_else(|| serde_json::from_slice(text)).map_err(|e| e.to_string())?;
+    let mut items = vec![first];
+    for value in values {
+        items.push(value.map_err(|e| e.to_string())?);
+    }
+    Ok(if items.len() == 1 { items.remove(0) } else { collection(items) })
 }
 
 /// Validates a STAC document in memory. `location` is where it is or will be, from which its

@@ -1262,14 +1262,16 @@ items = terrio.create_stac_raster(dems, "dems.parquet", datetime="2026-01-01", w
 print(len(items["features"]))
 ```
 
-`jobs` sets how many are read at once; see the defaults and [the memory they need](cli.md#speed-and-memory).
+`a_srs="EPSG:3089"` gives the CRS of files with none or a wrong one.
+`asset_base_url="https://example.com/dems/"` links the assets to where the files are published instead of
+the local copies. `jobs` sets how many are read at once; see the defaults and [the memory they need](cli.md#speed-and-memory).
 
 `create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
 (which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
 `pystac.Item.from_dict(item)` takes it. `datetime` is one time or `"START/END"`; `start_datetime` and
 `end_datetime` also give an interval, which `datetime` can then stand for. Extensions are off by default: `with_proj` adds the projection
 one, `with_raster` and `with_eo` those of rasters, and `with_pointcloud` a point cloud's point count,
-dimensions and statistics. Every pixel, or with `with_pointcloud` every point, is read for statistics
+dimensions and statistics (`with_classification` counts the points of each class). Every pixel, or with `with_pointcloud` every point, is read for statistics
 (`stats="exact"`, recommended for DEMs); `stats="sample"` estimates those of a raster from a small
 overview, enough for imagery, and `stats="none"` reads only the header. See the options and defaults of
 [`terrio stac raster`](cli.md#stac-raster) and [`terrio stac pointcloud`](cli.md#stac-pointcloud).
@@ -1280,7 +1282,7 @@ print(report["valid"], [(e["path"], e["message"]) for e in report["errors"]])
 terrio.validate_stac("https://example.com/stac/collections/dem/items/a", check_links=True)
 ```
 
-`validate_stac` checks an item, collection, catalog or list of them against the schemas of STAC and its
+`validate_stac` checks an item, collection, catalog or list of them (NDJSON and STAC GeoParquet included) against the schemas of STAC and its
 extensions, as [`terrio stac validate`](cli.md#stac-validate) does. An invalid document does not raise.
 
 ## COG validation

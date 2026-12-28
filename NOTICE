@@ -2162,8 +2162,8 @@ copies (but for trailing white space) of those published at the URLs their paths
 
   schemas.stacspec.org: the SpatioTemporal Asset Catalog specification 1.0.0 and 1.1.0
     (https://github.com/radiantearth/stac-spec), by the STAC contributors
-  stac-extensions.github.io: the EO, pointcloud, projection and raster extensions 2.0.0
-    (https://github.com/stac-extensions), by the STAC contributors
+  stac-extensions.github.io: the classification, EO, pointcloud, projection and raster
+    extensions 2.0.0 (https://github.com/stac-extensions), by the STAC contributors
 Licensed under the Apache License, Version 2.0, reproduced in the
 "Apache License, Version 2.0" section above.
 
