@@ -37,7 +37,7 @@ thiserror.workspace = true
 serde.workspace = true
 shlex.workspace = true
 # STAC validation. Its regular expressions have the look-aheads of the extensions' schemas.
-jsonschema = { version = "0.68", default-features = false, optional = true }
+jsonschema = { version = "0.65", default-features = false, optional = true }
 # Parses numbers exactly. `json-order` keeps JSON object keys (properties, fields) in file order.
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 zip.workspace = true
