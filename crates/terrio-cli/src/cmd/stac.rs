@@ -62,6 +62,12 @@ pub struct RasterArgs {
     /// The bands' statistics: from every pixel, from a sample, or none.
     #[arg(long, value_enum, default_value_t = RasterStats::Exact)]
     stats: RasterStats,
+    /// Add the raster extension: the bands' scale, offset and sampling.
+    #[arg(long)]
+    with_raster: bool,
+    /// Add the EO extension: the bands' common names and the cloud cover.
+    #[arg(long)]
+    with_eo: bool,
     #[command(flatten)]
     item: ItemArgs,
 }
@@ -72,11 +78,15 @@ pub struct PointCloudArgs {
     input: String,
     /// When the data were acquired: a date-time, a date, or START/END; UTC without an offset. By
     /// default, the GPS times of the points when they are dates, else the header's creation date.
-    /// With --stats none, only a COPC header gives the times of the points.
+    /// Without statistics, only a COPC header gives the times of the points.
     #[arg(long, short = 'd', value_name = "DATETIME")]
     datetime: Option<String>,
-    /// The dimensions' statistics: from every point, or none.
-    #[arg(long, value_enum, default_value_t = PointStats::Exact)]
+    /// Add the pointcloud extension: the point count, the dimensions and their statistics. Without
+    /// it, only the header is read.
+    #[arg(long)]
+    with_pointcloud: bool,
+    /// The dimensions' statistics in the pointcloud extension: from every point, or none.
+    #[arg(long, value_enum, default_value_t = PointStats::Exact, requires_if("exact", "with_pointcloud"))]
     stats: PointStats,
     #[command(flatten)]
     item: ItemArgs,
@@ -104,7 +114,10 @@ struct ItemArgs {
     /// A property to add to the item (repeat for several). The value is read as JSON, else as text.
     #[arg(long = "property", short = 'p', value_name = "NAME=VALUE")]
     properties: Vec<String>,
-    /// The schema URL of an extension to declare (repeat for several).
+    /// Add the projection extension: the CRS, and the grid or bounds in it.
+    #[arg(long)]
+    with_proj: bool,
+    /// The schema URL of another extension to declare (repeat for several).
     #[arg(long = "extension", short = 'e', value_name = "URL")]
     extensions: Vec<String>,
     /// The key of the dataset's asset.
@@ -132,14 +145,18 @@ type Create = fn(&str, &StacItemOptions) -> Result<Value>;
 type Write = fn(&str, &str, &StacItemOptions) -> Result<Value>;
 
 pub fn run_raster(a: RasterArgs) -> Result<()> {
-    run(&a.input, a.datetime, a.stats.into(), a.item, create_stac_raster, write_stac_raster)
+    let options =
+        StacItemOptions { datetime: a.datetime, statistics: a.stats.into(), raster: a.with_raster, eo: a.with_eo, ..Default::default() };
+    run(&a.input, options, a.item, create_stac_raster, write_stac_raster)
 }
 
 pub fn run_pointcloud(a: PointCloudArgs) -> Result<()> {
-    run(&a.input, a.datetime, a.stats.into(), a.item, create_stac_pointcloud, write_stac_pointcloud)
+    let options = StacItemOptions { datetime: a.datetime, statistics: a.stats.into(), pointcloud: a.with_pointcloud, ..Default::default() };
+    run(&a.input, options, a.item, create_stac_pointcloud, write_stac_pointcloud)
 }
 
-fn run(input: &str, datetime: Option<String>, statistics: ItemStatistics, a: ItemArgs, create: Create, write: Write) -> Result<()> {
+/// Creates or writes the item with the options of its kind of data, `kind`, and those of any item.
+fn run(input: &str, kind: StacItemOptions, a: ItemArgs, create: Create, write: Write) -> Result<()> {
     let mut properties = serde_json::Map::new();
     for property in &a.properties {
         let (name, value) = property
@@ -150,18 +167,18 @@ fn run(input: &str, datetime: Option<String>, statistics: ItemStatistics, a: Ite
     }
     let options = StacItemOptions {
         id: a.id,
-        datetime,
         collection: a.collection,
         collection_url: a.collection_url,
         properties,
+        projection: a.with_proj,
         extensions: a.extensions,
         asset_name: a.asset_name,
         asset_href: a.asset_href,
         asset_media_type: a.asset_media_type,
         asset_roles: a.asset_roles,
-        statistics,
         densify: a.densify_geom as usize,
         precision: a.geom_precision,
+        ..kind
     };
     let Some(output) = a.output else {
         let item = super::quiet(|| create(input, &options))?;

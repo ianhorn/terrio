@@ -21,7 +21,7 @@ def test_item_of_a_path_is_returned_and_written(raster, tmp_path):
     raster.write(str(tmp_path / "a.tif"))
     out = tmp_path / "a.json"
     item = terrio.create_stac_raster(
-        tmp_path / "a.tif", out, datetime="2024-06-01", properties={"gsd": 10}
+        tmp_path / "a.tif", out, datetime="2024-06-01", properties={"gsd": 10}, with_proj=True
     )
     assert json.loads(out.read_text()) == item
     assert item["id"] == "a"
@@ -39,6 +39,18 @@ def test_statistics_are_exact_sampled_or_none(raster, tmp_path):
         assert ("statistics" in item["assets"]["data"]["bands"][0]) == found
     with pytest.raises(terrio.InvalidArgumentError, match="exact, sample or none"):
         terrio.create_stac_raster(tmp_path / "a.tif", datetime="2024-06-01", stats="all")
+
+
+def test_extensions_are_added_on_request(raster, tmp_path):
+    raster.write(str(tmp_path / "a.tif"))
+    plain = terrio.create_stac_raster(tmp_path / "a.tif", datetime="2024-06-01")
+    assert plain["stac_extensions"] == []
+    assert list(plain["properties"]) == ["datetime"]
+    full = terrio.create_stac_raster(
+        tmp_path / "a.tif", datetime="2024-06-01", with_proj=True, with_raster=True, with_eo=True
+    )
+    assert "/projection/" in full["stac_extensions"][0]
+    assert full["properties"]["proj:code"] == "EPSG:32611"
 
 
 def test_item_of_an_open_raster_needs_its_location(raster):
@@ -63,9 +75,16 @@ def test_item_of_a_point_cloud(tmp_path):
         {"x": 500000 + axis, "y": 4000000 + axis, "z": axis}, crs="EPSG:32617"
     )
     cloud.write(str(path))
-    item = terrio.create_stac_pointcloud(path, datetime="2024-06-01/2024-06-02")
+    item = terrio.create_stac_pointcloud(
+        path, datetime="2024-06-01/2024-06-02", with_pointcloud=True
+    )
     assert item["properties"]["pc:count"] == 10
     assert item["properties"]["pc:statistics"][2]["maximum"] == 9
     assert item["properties"]["end_datetime"] == "2024-06-02T00:00:00Z"
-    header = terrio.create_stac_pointcloud(path, datetime="2024-06-01", stats="none")
+    header = terrio.create_stac_pointcloud(
+        path, datetime="2024-06-01", with_pointcloud=True, stats="none"
+    )
+    assert header["properties"]["pc:count"] == 10
     assert "pc:statistics" not in header["properties"]
+    plain = terrio.create_stac_pointcloud(path, datetime="2024-06-01")
+    assert list(plain["properties"]) == ["datetime"]

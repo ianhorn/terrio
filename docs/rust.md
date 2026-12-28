@@ -323,7 +323,8 @@ assert!(v.is_valid, "{:?}", v.errors);
 `terrio::stac_item::create_stac_raster(path, &StacItemOptions)` describes a raster as a STAC 1.1 Item
 (`serde_json::Value`), and `create_stac_pointcloud` a point cloud; `write_stac_raster` and
 `write_stac_pointcloud` also write it. `stac_item` takes an open `LazyRaster`, `point_cloud_stac_item`
-an open `PointCloudReader`. See [`terrio stac-raster`](cli.md#stac-raster) and
+an open `PointCloudReader`. The options' `projection`, `raster`, `eo` and `pointcloud` add those
+extensions, which are off by default. See [`terrio stac-raster`](cli.md#stac-raster) and
 [`terrio stac-pointcloud`](cli.md#stac-pointcloud).
 
 ### Floating-point windows

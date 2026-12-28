@@ -10,10 +10,11 @@
 //! (`create_stac_pointcloud`). [`stac_item`] takes an open raster, and [`write_stac_raster`] and
 //! `write_stac_pointcloud` write the item beside its data.
 //!
-//! Items follow STAC 1.1 with the projection 2.0 extension, and for rasters (`bands`) the raster
-//! 2.0 and EO 2.0 ones, for point clouds the pointcloud 2.0 one, declared only when their fields
-//! are present. Every pixel or point is read for their statistics, and only the
-//! header without them ([`StacItemOptions::statistics`]).
+//! Items follow STAC 1.1. The fields of its extensions are added on request: the projection 2.0
+//! one, for rasters the raster 2.0 and EO 2.0 ones, and for point clouds the pointcloud 2.0 one,
+//! each declared only when its fields are present. Every pixel is read for the statistics of
+//! `bands`, and every point for those of the pointcloud extension, but only the header without
+//! them ([`StacItemOptions::statistics`]).
 
 use crate::cog::LazyRaster;
 use crate::crs::{SpatialRef, Transformer};
@@ -30,6 +31,7 @@ pub const STAC_VERSION: &str = "1.1.0";
 const PROJECTION: &str = "https://stac-extensions.github.io/projection/v2.0.0/schema.json";
 const RASTER: &str = "https://stac-extensions.github.io/raster/v2.0.0/schema.json";
 const EO: &str = "https://stac-extensions.github.io/eo/v2.0.0/schema.json";
+const POINTCLOUD: &str = "https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json";
 
 /// How far, in degrees, a longitude may pass the antimeridian by rounding alone.
 const LON_EPS: f64 = 1e-9;
@@ -81,6 +83,15 @@ pub struct StacItemOptions {
     /// Properties added to the item's, replacing those of the same name. The item's times are
     /// given by `datetime` instead.
     pub properties: Map<String, Value>,
+    /// Adds the projection extension's fields: the CRS, and the grid or bounds in it.
+    pub projection: bool,
+    /// Adds the raster extension's fields to the bands of a raster: scale, offset and sampling.
+    pub raster: bool,
+    /// Adds the EO extension's fields to a raster: the bands' common names and the cloud cover.
+    pub eo: bool,
+    /// Adds the pointcloud extension's fields to a point cloud: its point count, dimensions and
+    /// statistics. Without it, `statistics` has no effect and only the header is read.
+    pub pointcloud: bool,
     /// Schema URLs of further extensions, such as those of `properties`.
     pub extensions: Vec<String>,
     /// The key of the dataset's asset.
@@ -92,7 +103,7 @@ pub struct StacItemOptions {
     pub asset_media_type: Option<String>,
     /// The asset's roles.
     pub asset_roles: Vec<String>,
-    /// The statistics of each band or dimension.
+    /// The statistics of each band, or with `pointcloud` of each dimension.
     pub statistics: ItemStatistics,
     /// Points added along each edge of the footprint, which follow edges that are curved in
     /// longitude and latitude; 10,000 at most.
@@ -109,6 +120,10 @@ impl Default for StacItemOptions {
             collection: None,
             collection_url: None,
             properties: Map::new(),
+            projection: false,
+            raster: false,
+            eo: false,
+            pointcloud: false,
             extensions: Vec::new(),
             asset_name: "data".into(),
             asset_href: None,
@@ -206,10 +221,9 @@ fn is_cog(raster: &LazyRaster, path: &str) -> bool {
 
 /// What an item says of a dataset, gathered from its reader.
 pub(crate) struct Described {
-    /// The item's properties, its times included.
+    /// The item's properties, its times included, with the fields of every extension: those not
+    /// asked for are left out of the item.
     pub properties: Map<String, Value>,
-    /// The schema URLs of the extensions used besides the projection one.
-    pub extensions: Vec<&'static str>,
     pub bands: Option<Vec<Value>>,
     pub media_type: Option<&'static str>,
     /// The geotransform and size that place the dataset, when something does.
@@ -221,6 +235,9 @@ pub(crate) struct Described {
 /// default id and asset href.
 pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOptions) -> Result<Value> {
     check(options)?;
+    if options.pointcloud {
+        return Err(Error::InvalidArgument("the pointcloud extension is not for rasters".into()));
+    }
     let mut properties = times(options.datetime.as_deref(), "raster", || {
         let recorded = |(key, domain)| raster.metadata_item(key, domain).and_then(|v| instant(&v));
         [("ACQUISITIONDATETIME", "IMAGERY"), ("TIFFTAG_DATETIME", "")].into_iter().find_map(recorded).map(|t| (t, None))
@@ -252,14 +269,8 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
     let sampling = raster.metadata_item("AREA_OR_POINT", "");
     let bands: Vec<Value> =
         (0..info.bands.len()).map(|b| band(&info, b, pixels, sampling.as_deref(), header.band_color_interp(b + 1))).collect();
-    let uses = |prefix: &str| {
-        let has = |m: &Map<String, Value>| m.keys().any(|k| k.starts_with(prefix));
-        has(&properties) || bands.iter().filter_map(Value::as_object).any(has)
-    };
-    let extensions = [("raster:", RASTER), ("eo:", EO)].into_iter().filter(|(p, _)| uses(p)).map(|(_, url)| url).collect();
     let described = Described {
         properties,
-        extensions,
         bands: Some(bands),
         media_type: media_type(raster.driver(), placed),
         grid: placed.then_some((info.geo_transform, info.size)),
@@ -270,11 +281,14 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
 
 /// Creates the STAC Item of an open point cloud whose location is `location`, which gives the
 /// item's default id and asset href. Its geometry is that of its horizontal bounds; its heights
-/// are in `proj:bbox`.
+/// are in `proj:bbox`, of the projection extension.
 #[cfg(feature = "pointcloud")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pointcloud")))]
 pub fn point_cloud_stac_item(reader: &mut crate::pointcloud::PointCloudReader, location: &str, options: &StacItemOptions) -> Result<Value> {
     check(options)?;
+    if options.raster || options.eo {
+        return Err(Error::InvalidArgument("the raster and EO extensions are not for point clouds".into()));
+    }
     if reader.format_name() == "VPC" {
         let shown = redact_diagnostic_location(location);
         return Err(Error::Unsupported(format!("'{shown}' is itself a collection of STAC items: give one of its tiles")));
@@ -310,11 +324,28 @@ fn assemble(described: Described, location: &str, options: &StacItemOptions) -> 
             return Err(Error::InvalidArgument(format!("the item's {what} is empty: give one")));
         }
     }
-    let Described { mut properties, extensions: used, bands, media_type, grid, crs } = described;
-    let mut extensions = vec![PROJECTION.to_string()];
-    for e in used.into_iter().map(str::to_string).chain(options.extensions.iter().cloned()) {
-        if !extensions.contains(&e) {
-            extensions.push(e);
+    let Described { mut properties, mut bands, media_type, grid, crs } = described;
+    let known = [
+        ("proj:", PROJECTION, options.projection),
+        ("raster:", RASTER, options.raster),
+        ("eo:", EO, options.eo),
+        ("pc:", POINTCLOUD, options.pointcloud),
+    ];
+    let mut extensions = Vec::new();
+    for (prefix, url, wanted) in known {
+        let mut used = false;
+        let fields = bands.iter_mut().flatten().filter_map(Value::as_object_mut);
+        for map in std::iter::once(&mut properties).chain(fields) {
+            map.retain(|key, _| !key.starts_with(prefix) || wanted);
+            used |= map.keys().any(|key| key.starts_with(prefix));
+        }
+        if used {
+            extensions.push(url.to_string());
+        }
+    }
+    for e in &options.extensions {
+        if !extensions.contains(e) {
+            extensions.push(e.clone());
         }
     }
     properties.extend(options.properties.clone());

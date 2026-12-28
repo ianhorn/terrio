@@ -867,9 +867,9 @@ impl Dataset {
 
     /// The STAC 1.1 Item of the raster at `location` (its URL or file name, which gives the item's
     /// default id and its asset's href). Options: id, datetime (needed unless the file records its
-    /// time), collection, collectionUrl, properties, extensions, assetName, assetMediaType,
-    /// assetRoles, stats ("exact", the default, "sample" or "none"), densifyGeom and
-    /// geomPrecision.
+    /// time), collection, collectionUrl, properties, withProj, withRaster and withEo (which add
+    /// those extensions), extensions, assetName, assetMediaType, assetRoles, stats ("exact", the
+    /// default, "sample" or "none"), densifyGeom and geomPrecision.
     #[wasm_bindgen(js_name = stacItem)]
     pub fn stac_item(&self, location: &str, options: JsValue) -> Result<JsValue, JsError> {
         let options = stac_item::options(&options)?;

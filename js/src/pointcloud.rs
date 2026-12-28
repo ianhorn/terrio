@@ -314,7 +314,8 @@ impl PointCloudFile {
     }
 
     /// The STAC 1.1 Item of the point cloud at `location`, with the options of a raster's
-    /// `stacItem`. `datetime` is by default the time of the points, or the header's creation date.
+    /// `stacItem`, but withPointcloud, which adds the point count, dimensions and statistics, in
+    /// place of withRaster and withEo. `datetime` is by default the time of the points, or the header's creation date.
     #[wasm_bindgen(js_name = stacItem)]
     pub fn stac_item(&mut self, location: &str, options: JsValue) -> Result<JsValue, JsError> {
         let options = crate::stac_item::options(&options)?;

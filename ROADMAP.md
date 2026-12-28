@@ -510,8 +510,8 @@ Command-group progress:
       STACIT on the items pystac-client and `planetary_computer` return.
     - [x] Items of rasters, as rio-stac creates them, and of point clouds. Done: `terrio stac-raster`
       and `terrio stac-pointcloud` (Python's `create_stac_raster` and `create_stac_pointcloud`,
-      JavaScript's `stacItem`) write STAC 1.1 items with the projection, raster, EO and pointcloud
-      extensions and statistics, or from the header alone, local or remote.
+      JavaScript's `stacItem`) write STAC 1.1 items with statistics, or from the header alone, local or
+      remote, and on request the projection, raster, EO and pointcloud extensions.
     - [x] STACTA (tiled assets). Done: STAC items of the tiled-assets extension read as one raster
       as GDAL's STACTA driver reads them (`item.json`, `STACTA:"item.json":asset:tms`, local or
       remote): the most detailed tile matrix over its limits, the others as overviews (cut to its

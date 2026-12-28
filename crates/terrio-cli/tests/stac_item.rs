@@ -73,7 +73,7 @@ fn describes_the_grid_and_bands() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write(d, "a.b.tif", Some(32611), (16, 8), UTM, |_| {});
-    let v = item(d, &["a.b.tif", "--datetime", "2024-06-01T12:00:00+02:00"]);
+    let v = item(d, &["a.b.tif", "--datetime", "2024-06-01T12:00:00+02:00", "--with-proj"]);
     assert_eq!((&v["type"], &v["stac_version"], &v["id"]), (&json!("Feature"), &json!("1.1.0"), &json!("a.b")));
     let p = &v["properties"];
     assert_eq!(p["datetime"], "2024-06-01T10:00:00Z");
@@ -114,15 +114,35 @@ fn declares_only_the_extensions_it_uses() {
         }];
     });
     let extensions = |v: &Value| v["stac_extensions"].to_string();
-    let v = item(d, &["scaled.tif", WHEN[0], WHEN[1], "-e", "https://example.com/x.json"]);
+    let v = item(d, &["scaled.tif", WHEN[0], WHEN[1], "-e", "https://example.com/x.json", "--with-proj", "--with-raster", "--with-eo"]);
     let band = &v["assets"]["data"]["bands"][0];
     assert_eq!((&band["raster:scale"], &band["raster:offset"], &band["unit"]), (&json!(0.5), &json!(-3.0), &json!("m")));
     assert_eq!(band["eo:common_name"], "red");
     for name in ["/projection/", "/raster/", "/eo/", "example.com/x.json"] {
         assert!(extensions(&v).contains(name), "{name}: {}", extensions(&v));
     }
-    let v = item(d, &["plain.tif", WHEN[0], WHEN[1]]);
-    assert!(!extensions(&v).contains("/eo/"), "{}", extensions(&v));
+    let v = item(d, &["plain.tif", WHEN[0], WHEN[1], "--with-proj", "--with-raster", "--with-eo"]);
+    assert!(extensions(&v).contains("/projection/") && !extensions(&v).contains("/eo/"), "{}", extensions(&v));
+    // Each is added on its own, and none by default.
+    for (flag, prefix) in [("--with-proj", "proj:"), ("--with-raster", "raster:"), ("--with-eo", "eo:")] {
+        let v = item(d, &["scaled.tif", WHEN[0], WHEN[1], flag]);
+        assert_eq!((v["stac_extensions"].as_array().unwrap().len(), prefixes(&v)), (1, vec![prefix.to_string()]), "{flag}");
+    }
+    let v = item(d, &["scaled.tif", WHEN[0], WHEN[1], "-p", "proj:code=EPSG:1"]);
+    assert_eq!((&v["stac_extensions"], &v["properties"]["proj:code"]), (&json!([]), &json!("EPSG:1")));
+    let v = item(d, &["scaled.tif", WHEN[0], WHEN[1]]);
+    assert_eq!((&v["stac_extensions"], prefixes(&v)), (&json!([]), vec![]));
+    let band = &v["assets"]["data"]["bands"][0];
+    assert_eq!((&band["unit"], band["statistics"].is_object()), (&json!("m"), true));
+}
+
+/// The prefixes of the extension fields in an item's properties and bands.
+fn prefixes(item: &Value) -> Vec<String> {
+    let bands = item["assets"]["data"]["bands"].as_array().into_iter().flatten();
+    let maps = std::iter::once(&item["properties"]).chain(bands).filter_map(Value::as_object);
+    let found: std::collections::BTreeSet<String> =
+        maps.flat_map(|m| m.keys()).filter_map(|k| k.split_once(':')).map(|(p, _)| format!("{p}:")).collect();
+    found.into_iter().collect()
 }
 
 #[test]
@@ -215,7 +235,7 @@ fn written_items_link_and_open_their_raster() {
     std::fs::create_dir_all(d.join("data")).unwrap();
     std::fs::create_dir_all(d.join("items")).unwrap();
     write(d, "data/a.tif", Some(32611), (16, 8), UTM, |_| {});
-    let args = ["stac-raster", "data/a.tif", WHEN[0], WHEN[1], "-o", "items/a.json"];
+    let args = ["stac-raster", "data/a.tif", WHEN[0], WHEN[1], "--with-proj", "-o", "items/a.json"];
     ok(d, &args);
     let v: Value = serde_json::from_slice(&std::fs::read(d.join("items/a.json")).unwrap()).unwrap();
     assert_eq!(v["assets"]["data"]["href"], "./../data/a.tif");
@@ -311,7 +331,7 @@ fn describes_point_clouds() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
-    let v = points_item(d, &["a.laz"]);
+    let v = points_item(d, &["a.laz", "--with-pointcloud", "--with-proj"]);
     let p = &v["properties"];
     assert_eq!((&v["id"], &p["pc:count"], &p["pc:type"]), (&json!("a"), &json!(10), &json!("lidar")));
     assert_eq!(p["proj:code"], "EPSG:32617");
@@ -340,9 +360,17 @@ fn describes_point_clouds() {
     let extensions = v["stac_extensions"].to_string();
     assert!(extensions.contains("/pointcloud/v2.0.0/") && !extensions.contains("/raster/"), "{extensions}");
     // Without statistics, the points are not read for their times: the header's date is.
-    let p = points_item(d, &["a.laz", "--stats", "none", "-p", "pc:type=eopc"])["properties"].clone();
+    let p = points_item(d, &["a.laz", "--with-pointcloud", "--stats", "none", "-p", "pc:type=eopc"])["properties"].clone();
     assert_eq!((&p["datetime"], &p["pc:type"]), (&json!("2020-02-29T00:00:00Z"), &json!("eopc")));
-    assert!(p.get("pc:statistics").is_none());
+    assert!(p["pc:count"] == 10 && p.get("pc:statistics").is_none());
+    // Extensions are added on request.
+    let v = points_item(d, &["a.laz"]);
+    assert_eq!((&v["stac_extensions"], &v["properties"]), (&json!([]), &json!({ "datetime": "2020-02-29T00:00:00Z" })));
+    let v = points_item(d, &["a.laz", "--with-proj"]);
+    assert_eq!((v["stac_extensions"].as_array().unwrap().len(), prefixes(&v)), (1, vec!["proj:".to_string()]));
+    points_item(d, &["a.laz", "--stats", "none"]);
+    refused(d, "stac-pointcloud", &["a.laz", "--stats", "exact"], "--with-pointcloud");
+    refused(d, "stac-pointcloud", &["a.laz", "--with-eo"], "unexpected argument");
 }
 
 #[test]
@@ -356,7 +384,7 @@ fn copc_headers_give_the_times_of_the_points() {
     assert_eq!(points_item(d, &["a.copc.laz", WHEN[0], WHEN[1]])["properties"]["datetime"], "2024-06-01T00:00:00Z");
     // Seconds of a GPS week are not dates, whatever the header says.
     write_points(d, "week.copc.laz", utm17(), 1000.0, 1.0);
-    assert_eq!(points_item(d, &["week.copc.laz"])["properties"]["datetime"], "2020-02-29T00:00:00Z");
+    assert_eq!(points_item(d, &["week.copc.laz", "--with-pointcloud"])["properties"]["datetime"], "2020-02-29T00:00:00Z");
 }
 
 #[test]
@@ -364,7 +392,7 @@ fn point_cloud_items_keep_vertical_crss_and_link_ept_datasets() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     write_points(d, "h.las", terrio::crs::SpatialRef::compound(26917, 5703).unwrap(), NEW_YEAR_2017, 1.0);
-    let v = points_item(d, &["h.las"]);
+    let v = points_item(d, &["h.las", "--with-proj"]);
     let p = &v["properties"];
     assert!(p["proj:code"].is_string() || p["proj:projjson"]["type"] == "CompoundCRS", "{p}");
     assert_eq!(v["geometry"]["type"], "Polygon");

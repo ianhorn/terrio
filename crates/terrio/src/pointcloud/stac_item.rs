@@ -11,8 +11,6 @@ use crate::stac_item::{Described, ItemStatistics, StacItemOptions, crs_propertie
 use crate::{Error, Result};
 use serde_json::{Map, Value, json};
 
-const POINTCLOUD: &str = "https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json";
-
 /// The Unix time of the GPS epoch, 1980-01-06.
 const GPS_EPOCH: f64 = 315_964_800.0;
 
@@ -38,14 +36,15 @@ const LEAP_SECONDS: [&str; 18] = [
     "2017-01-01",
 ];
 
-/// Describes an open point cloud from its header, and from its points for statistics.
+/// Describes an open point cloud from its header, and from its points for the statistics of the
+/// pointcloud extension.
 pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions) -> Result<Described> {
     let statistics = match options.statistics {
-        ItemStatistics::Exact => point_cloud_info(reader, true)?.statistics,
         ItemStatistics::Sample => {
             return Err(Error::Unsupported("the statistics of a point cloud are not sampled: exact or none".into()));
         }
-        ItemStatistics::None => None,
+        ItemStatistics::Exact if options.pointcloud => point_cloud_info(reader, true)?.statistics,
+        ItemStatistics::Exact | ItemStatistics::None => None,
     };
     let mut properties = times(options.datetime.as_deref(), "point cloud", || {
         gps_times(reader, statistics.as_ref()).map(|(start, end)| (start, Some(end))).or_else(|| creation_time(reader).map(|t| (t, None)))
@@ -80,7 +79,6 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
     };
     Ok(Described {
         properties,
-        extensions: vec![POINTCLOUD],
         bands: None,
         media_type,
         // The horizontal bounds, as a grid of one cell.

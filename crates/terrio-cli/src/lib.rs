@@ -166,13 +166,13 @@ enum Command {
     ValidateCog(cmd::validate_cog::Args),
     /// Create the STAC Item of a point cloud.
     ///
-    /// Describes its footprint, CRS, point count and dimensions, with their statistics, in STAC 1.1.
-    /// `--stats none` reads only the header. Prints the item, or writes it with `-o`.
+    /// Describes its footprint and date in STAC 1.1, from its header. `--with-pointcloud` adds the
+    /// point count, dimensions and statistics, `--with-proj` the CRS. Prints the item, or writes it with `-o`.
     #[command(name = "stac-pointcloud")]
     StacPointCloud(cmd::stac::PointCloudArgs),
     /// Create the STAC Item of a raster (like rio stac).
     ///
-    /// Describes its footprint, CRS, grid and bands, with their statistics, in STAC 1.1.
+    /// Describes its footprint, date and bands, with their statistics, in STAC 1.1. `--with-proj`, `--with-raster` and `--with-eo` add extensions.
     /// `--stats sample` estimates them from a small part of the pixels, `--stats none` reads only the header. Prints the item, or writes it with `-o`.
     StacRaster(cmd::stac::RasterArgs),
     /// Write raster pixels as XYZ text (like gdal2xyz.py).
