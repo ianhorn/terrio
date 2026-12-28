@@ -42,6 +42,7 @@ const NEVER_WRITES_OUTPUT: &[&[&str]] = &[
     &["list-crs"],
     &["mdinfo"],
     &["mdread"],
+    &["stac-validate"],
     &["validate-cog"],
     &["vsi", "list"],
     &["vsi", "sozip", "list"],

@@ -105,6 +105,7 @@ Every command, in alphabetical order. `terrio --help` prints this list, and
 | [`sql`](#sql) | Query vector layers with read-only SQL |
 | [`stac-pointcloud`](#stac-pointcloud) | Create the STAC Item of a point cloud |
 | [`stac-raster`](#stac-raster) | Create the STAC Item of a raster (like rio stac) |
+| [`stac-validate`](#stac-validate) | Validate STAC items, collections and catalogs |
 | [`swap-xy`](#vector-geometry-commands) | Swap the X and Y coordinates of every geometry |
 | [`tile`](#separate-file-raster-tiles) | Generate separate XYZ/TMS raster tiles in a directory |
 | [`translate`](#translate) | Subset, resize, rescale or change the type of a raster |
@@ -566,6 +567,30 @@ does not say which was used. A raster of at most 1024 x 1024 pixels is always re
 A footprint that crosses the antimeridian is a MultiPolygon cut there, and one around a pole reaches
 it. A raster without a CRS or geotransform (one with only ground control points included) gets a null
 geometry and a warning, where `rio stac` gives the whole world. Histograms are not written.
+
+## stac-validate
+
+```sh
+terrio stac-validate item.json
+terrio stac-validate items/*.json --check-links
+terrio stac-validate "https://example.com/stac/search?collections=dem&limit=100" --json
+```
+
+`stac-validate` checks [STAC](https://stacspec.org) items, collections and catalogs, and lists of them
+(a FeatureCollection of items, such as search results, or the collections of an API), against the JSON
+Schemas of their STAC version and of each extension in their `stac_extensions`. Each error says where it
+is, as `features[3].properties.datetime`. The exit status is 1 when a document is not valid or cannot
+be read.
+
+- The schemas of STAC 1.0.0 and 1.1.0 and of the extensions that `stac-raster` and `stac-pointcloud`
+  write (projection, raster, EO and pointcloud 2.0.0) are part of terrio, so their items are validated
+  offline. Others are downloaded from the URL that the document declares; one that cannot be is an error.
+- `--check-links` also checks that each asset and link exists, local or remote, from one byte of it.
+  A remote document's assets that would be read with your credentials are left unchecked, with a warning,
+  unless `TERRIO_STAC_ALLOW_CREDENTIALED_ASSETS=YES`.
+- `--json` prints an array with, for each input, `valid`, `type`, `count`, `errors`, `warnings`,
+  `schemas` and `links_checked`.
+- Of search results in pages, the page given is validated: `next` links are not followed.
 
 ## validate-cog
 

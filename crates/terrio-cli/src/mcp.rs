@@ -787,6 +787,7 @@ mod tests {
                 "list-crs",
                 "mdinfo",
                 "mdread",
+                "stac-validate",
                 "validate-cog",
             ]
         );

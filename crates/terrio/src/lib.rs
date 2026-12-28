@@ -348,6 +348,9 @@ pub mod check;
 pub mod raster;
 pub mod stac;
 pub mod stac_item;
+#[cfg(feature = "stac-validate")]
+#[cfg_attr(docsrs, doc(cfg(feature = "stac-validate")))]
+pub mod stac_validate;
 mod stacta;
 pub mod stream;
 mod tiff_mask;
