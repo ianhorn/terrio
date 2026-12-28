@@ -1254,7 +1254,8 @@ terrio.create_stac_pointcloud("tile.copc.laz", "items/tile.json", with_pointclou
 
 `create_stac_raster` returns the STAC 1.1 Item of the raster at a path, or of an open `terrio.Raster`
 (which needs `id` and `asset_href`), and `create_stac_pointcloud` that of the point cloud at a path;
-`pystac.Item.from_dict(item)` takes it. Extensions are off by default: `with_proj` adds the projection
+`pystac.Item.from_dict(item)` takes it. `datetime` is one time or `"START/END"`; `start_datetime` and
+`end_datetime` also give an interval, which `datetime` can then stand for. Extensions are off by default: `with_proj` adds the projection
 one, `with_raster` and `with_eo` those of rasters, and `with_pointcloud` a point cloud's point count,
 dimensions and statistics. Every pixel, or with `with_pointcloud` every point, is read for statistics
 (`stats="exact"`, recommended for DEMs); `stats="sample"` estimates those of a raster from a small

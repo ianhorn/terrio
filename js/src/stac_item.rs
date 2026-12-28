@@ -9,6 +9,8 @@ use wasm_bindgen::prelude::*;
 struct Args {
     id: Option<String>,
     datetime: Option<String>,
+    start_datetime: Option<String>,
+    end_datetime: Option<String>,
     collection: Option<String>,
     collection_url: Option<String>,
     properties: serde_json::Map<String, serde_json::Value>,
@@ -31,6 +33,8 @@ pub(crate) fn options(options: &JsValue) -> Result<StacItemOptions, JsError> {
     Ok(StacItemOptions {
         id: a.id,
         datetime: a.datetime,
+        start_datetime: a.start_datetime,
+        end_datetime: a.end_datetime,
         collection: a.collection,
         collection_url: a.collection_url,
         properties: a.properties,

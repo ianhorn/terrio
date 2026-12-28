@@ -513,6 +513,7 @@ extension and reads only the header.
 
 ```sh
 terrio stac-raster scene.tif --datetime 2024-06-01T10:30:00Z          # print it
+terrio stac-raster ortho.tif --datetime 2024-02-15 --start-datetime 2024-01-01 --end-datetime 2024-03-31
 terrio stac-raster scene.tif --with-proj --with-raster --with-eo       # with extensions
 terrio stac-raster dem.tif -o items/dem.json --stats exact             # beside the data: a DEM
 terrio stac-raster ortho.tif -o items/ortho.json --stats sample        # imagery
@@ -548,6 +549,10 @@ does not say which was used. A raster of at most 1024 x 1024 pixels is always re
   is the raster's `ACQUISITIONDATETIME` (`IMAGERY` domain) or `TIFFTAG_DATETIME`, which many programs
   set to the time the file was written. A raster with neither is an error: `rio stac` gives the
   current time instead.
+- `--start-datetime` and `--end-datetime` give an interval in place of `START/END`, and `--datetime` can
+  then add one time that stands for it, such as the middle of a flight season; otherwise the item's
+  `datetime` is null. A date is its midnight, UTC, so an interval that includes the last day ends at
+  `2024-06-30T23:59:59Z`.
 - `--output`/`-o` writes the item, linking a local dataset relative to it; `--overwrite` replaces an
   existing file. `--asset-href` gives another link. Without it, the location is written as given, the
   query of a signed URL included.

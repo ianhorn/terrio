@@ -76,6 +76,12 @@ pub struct StacItemOptions {
     /// (when a COPC header or the statistics give them, as dates) or its header's creation date;
     /// without any, creating the item fails.
     pub datetime: Option<String>,
+    /// The first time of an interval, given with `end_datetime`. `datetime` is then one time that
+    /// stands for the interval, null in the item when it is not given: the times that the file
+    /// records are not used.
+    pub start_datetime: Option<String>,
+    /// The last time of the interval that `start_datetime` begins.
+    pub end_datetime: Option<String>,
     /// The id of the collection the item belongs to.
     pub collection: Option<String>,
     /// The href of the collection's link. By default, the collection's id, as in rio-stac.
@@ -117,6 +123,8 @@ impl Default for StacItemOptions {
         Self {
             id: None,
             datetime: None,
+            start_datetime: None,
+            end_datetime: None,
             collection: None,
             collection_url: None,
             properties: Map::new(),
@@ -238,7 +246,7 @@ pub fn stac_item(raster: &mut LazyRaster, location: &str, options: &StacItemOpti
     if options.pointcloud {
         return Err(Error::InvalidArgument("the pointcloud extension is not for rasters".into()));
     }
-    let mut properties = times(options.datetime.as_deref(), "raster", || {
+    let mut properties = times(options, "raster", || {
         let recorded = |(key, domain)| raster.metadata_item(key, domain).and_then(|v| instant(&v));
         [("ACQUISITIONDATETIME", "IMAGERY"), ("TIFFTAG_DATETIME", "")].into_iter().find_map(recorded).map(|t| (t, None))
     })?;
@@ -416,41 +424,57 @@ fn file_stem(location: &str) -> String {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_string()
 }
 
-/// The item's `datetime`, with `start_datetime` and `end_datetime` for an interval: as `given`, else
+/// The item's `datetime`, with `start_datetime` and `end_datetime` for an interval: as given, else
 /// as `recorded` by the dataset, a `what` (its time, or first and last ones, in milliseconds since
 /// the Unix epoch).
-pub(crate) fn times(given: Option<&str>, what: &str, recorded: impl FnOnce() -> Option<(i64, Option<i64>)>) -> Result<Map<String, Value>> {
-    let (start, end) = if let Some(given) = given {
-        let parse = |s: &str| {
-            instant(s).ok_or_else(|| {
-                Error::InvalidArgument(format!("'{s}' is not a date-time: give one such as 2024-06-01T10:30:00Z, a date, or START/END"))
-            })
+pub(crate) fn times(
+    options: &StacItemOptions,
+    what: &str,
+    recorded: impl FnOnce() -> Option<(i64, Option<i64>)>,
+) -> Result<Map<String, Value>> {
+    let parse = |s: &str| {
+        instant(s).ok_or_else(|| {
+            Error::InvalidArgument(format!("'{s}' is not a date-time: give one such as 2024-06-01T10:30:00Z, a date, or START/END"))
+        })
+    };
+    let given = options.datetime.as_deref();
+    let (time, interval) = if options.start_datetime.is_some() || options.end_datetime.is_some() {
+        let (Some(start), Some(end)) = (&options.start_datetime, &options.end_datetime) else {
+            return Err(Error::InvalidArgument("give both the start and the end datetime, or neither".into()));
         };
+        if given.is_some_and(|g| g.contains('/')) {
+            return Err(Error::InvalidArgument(
+                "give the interval once: as the datetime START/END, or as the start and end datetimes".into(),
+            ));
+        }
+        (given.map(parse).transpose()?, Some((parse(start)?, parse(end)?)))
+    } else if let Some(given) = given {
         match given.split_once('/') {
-            Some((start, end)) => (parse(start)?, Some(parse(end)?)),
-            None => (parse(given)?, None),
+            Some((start, end)) => (None, Some((parse(start)?, parse(end)?))),
+            None => (Some(parse(given)?), None),
         }
     } else {
-        recorded().ok_or_else(|| {
+        let (start, end) = recorded().ok_or_else(|| {
             Error::InvalidArgument(format!(
                 "a STAC item needs the time of its data, which this {what} does not record: give a datetime, such as \
                  2024-06-01T10:30:00Z or START/END"
             ))
-        })?
+        })?;
+        end.map_or((Some(start), None), |end| (None, Some((start, end))))
     };
     let mut out = Map::new();
-    match end {
-        Some(end) if end < start => {
-            return Err(Error::InvalidArgument(format!("the interval '{}' ends before it starts", given.unwrap_or_default())));
+    let text = |t| format_datetime(t, true);
+    out.insert("datetime".into(), json!(time.map(text)));
+    if let Some((start, end)) = interval {
+        if end < start {
+            let shown = match (&options.start_datetime, &options.end_datetime) {
+                (Some(start), Some(end)) => format!("{start}/{end}"),
+                _ => given.unwrap_or_default().to_string(),
+            };
+            return Err(Error::InvalidArgument(format!("the interval '{shown}' ends before it starts")));
         }
-        Some(end) => {
-            out.insert("datetime".into(), Value::Null);
-            out.insert("start_datetime".into(), json!(format_datetime(start, true)));
-            out.insert("end_datetime".into(), json!(format_datetime(end, true)));
-        }
-        None => {
-            out.insert("datetime".into(), json!(format_datetime(start, true)));
-        }
+        out.insert("start_datetime".into(), json!(text(start)));
+        out.insert("end_datetime".into(), json!(text(end)));
     }
     Ok(out)
 }

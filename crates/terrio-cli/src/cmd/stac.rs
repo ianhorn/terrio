@@ -95,6 +95,13 @@ pub struct PointCloudArgs {
 /// The options of any item.
 #[derive(clap::Args)]
 struct ItemArgs {
+    /// The start of the interval the data were acquired in, with --end-datetime. --datetime is then
+    /// one time that stands for it, null by default.
+    #[arg(long, value_name = "DATETIME", requires = "end_datetime")]
+    start_datetime: Option<String>,
+    /// The end of that interval. A date is its midnight, UTC, at which the day starts.
+    #[arg(long, value_name = "DATETIME", requires = "start_datetime")]
+    end_datetime: Option<String>,
     /// The local file to write the item to. A local dataset is linked relative to it. By default,
     /// the item is printed.
     #[arg(short = 'o', long)]
@@ -167,6 +174,8 @@ fn run(input: &str, kind: StacItemOptions, a: ItemArgs, create: Create, write: W
     }
     let options = StacItemOptions {
         id: a.id,
+        start_datetime: a.start_datetime,
+        end_datetime: a.end_datetime,
         collection: a.collection,
         collection_url: a.collection_url,
         properties,

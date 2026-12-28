@@ -74,6 +74,8 @@ fn stac_options<'py>(
     py: Python<'py>,
     id: Option<String>,
     datetime: Option<String>,
+    start_datetime: Option<String>,
+    end_datetime: Option<String>,
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
@@ -95,6 +97,8 @@ fn stac_options<'py>(
     Ok(terrio::stac_item::StacItemOptions {
         id,
         datetime,
+        start_datetime,
+        end_datetime,
         collection,
         collection_url,
         properties,
@@ -128,6 +132,9 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the GPS times of the points (from a COPC header or the statistics), else the
 ///         header's creation date.
+///     start_datetime: The start of the interval the data were acquired in, given with
+///         `end_datetime`. `datetime` is then one time that stands for it, by default null.
+///     end_datetime: The end of that interval. A date is its midnight, at which the day starts.
 ///     collection: The id of the item's collection.
 ///     collection_url: The href of the collection's link (by default, its id).
 ///     properties: Further properties of the item.
@@ -150,7 +157,7 @@ fn stac_output(dst: &std::path::Path) -> PyResult<&str> {
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_pointcloud=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_pointcloud<'py>(
     py: Python<'py>,
@@ -158,6 +165,8 @@ fn create_stac_pointcloud<'py>(
     dst: Option<std::path::PathBuf>,
     id: Option<String>,
     datetime: Option<String>,
+    start_datetime: Option<String>,
+    end_datetime: Option<String>,
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
@@ -177,6 +186,8 @@ fn create_stac_pointcloud<'py>(
         py,
         id,
         datetime,
+        start_datetime,
+        end_datetime,
         collection,
         collection_url,
         properties,
@@ -212,6 +223,9 @@ fn create_stac_pointcloud<'py>(
 ///     id: The item's id. By default, the file name without its extension.
 ///     datetime: The acquisition time as text: a date-time, a date or `START/END`; UTC without an
 ///         offset. By default, the raster's `ACQUISITIONDATETIME` or `TIFFTAG_DATETIME`.
+///     start_datetime: The start of the interval the data were acquired in, given with
+///         `end_datetime`. `datetime` is then one time that stands for it, by default null.
+///     end_datetime: The end of that interval. A date is its midnight, at which the day starts.
 ///     collection: The id of the item's collection.
 ///     collection_url: The href of the collection's link (by default, its id).
 ///     properties: Further properties of the item.
@@ -234,7 +248,7 @@ fn create_stac_pointcloud<'py>(
 /// Raises:
 ///     TerrioError: If the dataset cannot be read, or has no time and none is given.
 #[pyfunction]
-#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
+#[pyo3(signature = (src, dst=None, *, id=None, datetime=None, start_datetime=None, end_datetime=None, collection=None, collection_url=None, properties=None, with_proj=false, with_raster=false, with_eo=false, extensions=None, asset_name="data", asset_href=None, asset_media_type=None, asset_roles=None, stats="exact", densify_geom=0, geom_precision=None))]
 #[allow(clippy::too_many_arguments)]
 fn create_stac_raster<'py>(
     py: Python<'py>,
@@ -242,6 +256,8 @@ fn create_stac_raster<'py>(
     dst: Option<std::path::PathBuf>,
     id: Option<String>,
     datetime: Option<String>,
+    start_datetime: Option<String>,
+    end_datetime: Option<String>,
     collection: Option<String>,
     collection_url: Option<String>,
     properties: Option<&Bound<'py, pyo3::types::PyDict>>,
@@ -262,6 +278,8 @@ fn create_stac_raster<'py>(
         py,
         id,
         datetime,
+        start_datetime,
+        end_datetime,
         collection,
         collection_url,
         properties,

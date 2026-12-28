@@ -46,7 +46,7 @@ pub(crate) fn describe(reader: &mut PointCloudReader, options: &StacItemOptions)
         ItemStatistics::Exact if options.pointcloud => point_cloud_info(reader, true)?.statistics,
         ItemStatistics::Exact | ItemStatistics::None => None,
     };
-    let mut properties = times(options.datetime.as_deref(), "point cloud", || {
+    let mut properties = times(options, "point cloud", || {
         gps_times(reader, statistics.as_ref()).map(|(start, end)| (start, Some(end))).or_else(|| creation_time(reader).map(|t| (t, None)))
     })?;
 

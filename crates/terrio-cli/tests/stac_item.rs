@@ -155,6 +155,18 @@ fn times_come_from_the_option_or_the_file() {
     let p = item(d, &["t.tif", "--datetime", "2024-01-01/2024-02-01T00:00:00Z"])["properties"].clone();
     assert_eq!(p["datetime"], Value::Null);
     assert_eq!((&p["start_datetime"], &p["end_datetime"]), (&json!("2024-01-01T00:00:00Z"), &json!("2024-02-01T00:00:00Z")));
+    // An interval in options of its own, which a datetime can stand for.
+    let interval = ["--start-datetime", "2024-01-01", "--end-datetime", "2024-02-01T00:00:00Z"];
+    assert_eq!(item(d, &[&["t.tif"], &interval[..]].concat())["properties"], p);
+    let mut all = p.clone();
+    all["datetime"] = json!("2024-01-15T00:00:00Z");
+    assert_eq!(item(d, &[&["t.tif", "-d", "2024-01-15"], &interval[..]].concat())["properties"], all);
+    write_points(d, "a.laz", utm17(), NEW_YEAR_2017, 1.0);
+    assert_eq!(points_item(d, &[&["a.laz", "-d", "2024-01-15"], &interval[..]].concat())["properties"], all);
+    fails(d, &[&["a.tif", "-d", "2024-01-01/2024-02-01"], &interval[..]].concat(), "give the interval once");
+    fails(d, &["a.tif", "--start-datetime", "2024-01-01"], "--end-datetime");
+    fails(d, &["a.tif", "--start-datetime", "2024-02-01", "--end-datetime", "2024-01-01"], "ends before it starts");
+    fails(d, &["a.tif", "--start-datetime", "2024-01-01", "--end-datetime", "soon"], "'soon' is not a date-time");
     fails(d, &["a.tif"], "give a datetime");
     for bad in ["yesterday", "2023-02-29", "2024-01-01T25:00:00Z", "2024-01-01T10", "2024-02-01/2024-01-01"] {
         fails(d, &["a.tif", "--datetime", bad], bad);

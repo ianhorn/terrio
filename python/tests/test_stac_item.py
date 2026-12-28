@@ -68,6 +68,21 @@ def test_a_raster_without_a_time_needs_one(raster, tmp_path):
         terrio.create_stac_raster(tmp_path / "a.tif")
 
 
+def test_a_datetime_can_stand_for_an_interval(raster, tmp_path):
+    raster.write(str(tmp_path / "a.tif"))
+    interval = {"start_datetime": "2024-01-01", "end_datetime": "2024-03-01"}
+    item = terrio.create_stac_raster(tmp_path / "a.tif", datetime="2024-02-01", **interval)
+    assert item["properties"] == {
+        "datetime": "2024-02-01T00:00:00Z",
+        "start_datetime": "2024-01-01T00:00:00Z",
+        "end_datetime": "2024-03-01T00:00:00Z",
+    }
+    item = terrio.create_stac_raster(tmp_path / "a.tif", **interval)
+    assert item["properties"]["datetime"] is None
+    with pytest.raises(terrio.InvalidArgumentError, match="both the start and the end"):
+        terrio.create_stac_raster(tmp_path / "a.tif", start_datetime="2024-01-01")
+
+
 def test_item_of_a_point_cloud(tmp_path):
     path = tmp_path / "a.las"
     axis = np.arange(10, dtype="float64")
